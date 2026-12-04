@@ -9,7 +9,7 @@ import numpy as np
 import ollama
 from pydantic import BaseModel
 
-from agent_on_duty.extraction.extract import extract_package
+from agent_on_duty.extraction.extract import extract_package, ocr_report
 from agent_on_duty.retrieval.corpus import TOKEN_RE, segments
 
 EMBED_MODEL = "nomic-embed-text"
@@ -104,6 +104,7 @@ class PathAIndex:
             "build_seconds": round(time.perf_counter() - t0, 3),
             "storage_bytes": sum(f.stat().st_size for f in out_dir.iterdir() if f.name != "build.json"),
             "documents": [{"file": d.filename, "type": d.doc_type.value} for d in pkg.documents],
+            "ocr_metrics": ocr_report(pkg.documents, source_id=name, source_type="package"),
         }
         if not chunks:
             stats["warning"] = f"No readable text found in '{name}': the index is empty, search returns nothing."

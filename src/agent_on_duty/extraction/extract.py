@@ -15,9 +15,10 @@ import unicodedata
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from pathlib import Path
+from typing import Iterable
 
 import pymupdf
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
 from agent_on_duty.schemas import GoodsReceipt, Invoice, LineItem, PurchaseOrder, SourceRef, Surcharge
 
@@ -31,10 +32,33 @@ class DocType(StrEnum):
     GUIDELINE = "guideline"
 
 
+class OCRStatus(StrEnum):
+    NOT_REQUIRED = "not_required"
+    SUCCEEDED = "success"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+
+
 class PageText(BaseModel):
     page: int
     text: str
     ocr: bool = False
+    ocr_status: OCRStatus = OCRStatus.NOT_REQUIRED
+    ocr_error: str | None = None
+    blank: bool = False
+    image_only: bool = False
+
+    @model_validator(mode="after")
+    def require_ocr_outcome(self):
+        if self.ocr and self.ocr_status == OCRStatus.NOT_REQUIRED:
+            self.ocr_status = OCRStatus.SKIPPED
+            self.ocr_error = self.ocr_error or "OCR was triggered without a recorded outcome"
+        elif self.ocr_status != OCRStatus.NOT_REQUIRED:
+            self.ocr = True
+        if self.ocr_status == OCRStatus.SUCCEEDED and not self.text.strip():
+            self.ocr_status = OCRStatus.FAILED
+            self.ocr_error = self.ocr_error or "OCR was marked successful without readable text"
+        return self
 
 
 class ExtractedDocument(BaseModel):
@@ -51,6 +75,69 @@ class ExtractedPackage(BaseModel):
 
     def get(self, doc_type: DocType) -> ExtractedDocument | None:
         return next((d for d in self.documents if d.doc_type == doc_type), None)
+
+
+def ocr_report(
+    documents: Iterable[ExtractedDocument],
+    source_id: str | None = None,
+    source_type: str | None = None,
+) -> dict:
+    """Aggregate OCR outcomes while preserving document and page-level provenance."""
+    documents = list(documents)
+    document_rows = []
+    for doc in documents:
+        pages = [{
+            "page": page.page,
+            "ocr_triggered": page.ocr,
+            "ocr_status": page.ocr_status.value,
+            "ocr_error": page.ocr_error,
+            "blank": page.blank,
+            "image_only": page.image_only,
+        } for page in doc.pages]
+        document_rows.append({
+            "document": doc.filename, "doc_type": doc.doc_type.value, "pages": pages,
+            "source_id": source_id, "source_type": source_type,
+        })
+
+    return merge_ocr_reports([{"documents": document_rows}])
+
+
+def merge_ocr_reports(reports: Iterable[dict]) -> dict:
+    """Combine extraction reports without losing page-level OCR outcomes."""
+    document_rows = [doc for report in reports for doc in report.get("documents", [])]
+    all_pages = [page for doc in document_rows for page in doc["pages"]]
+    triggered = sum(page["ocr_triggered"] for page in all_pages)
+    successful = sum(page["ocr_status"] == OCRStatus.SUCCEEDED.value for page in all_pages)
+    failed = sum(page["ocr_status"] == OCRStatus.FAILED.value for page in all_pages)
+    skipped = sum(page["ocr_status"] == OCRStatus.SKIPPED.value for page in all_pages)
+    lost = failed + skipped
+    affected = sum(any(p["ocr_status"] in (OCRStatus.FAILED.value, OCRStatus.SKIPPED.value)
+                       for p in doc["pages"]) for doc in document_rows)
+    return {
+        "total_documents_processed": len(document_rows),
+        "total_pdf_pages_processed": len(all_pages),
+        "ocr_triggered_pages": triggered,
+        "ocr_successful_pages": successful,
+        "ocr_failed_pages": failed,
+        "ocr_skipped_pages": skipped,
+        "blank_pages_detected": sum(page["blank"] for page in all_pages),
+        "image_only_pages_detected": sum(page["image_only"] for page in all_pages),
+        "evidence_lost_pages": lost,
+        "evidence_loss_percent": round(100 * lost / triggered, 2) if triggered else 0.0,
+        "ocr_success_rate_percent": round(100 * successful / triggered, 2) if triggered else 100.0,
+        "documents_affected_by_ocr_failures": affected,
+        "documents": document_rows,
+    }
+
+
+def ocr_sensitivity_pairs(ocr_metrics: dict, paths: Iterable[str]) -> set[tuple[str, str]]:
+    return {
+        (package_id, path)
+        for document in ocr_metrics.get("documents", [])
+        if any(page.get("ocr_status") == OCRStatus.SUCCEEDED.value for page in document.get("pages", []))
+        for package_id in document.get("affected_package_ids", [])
+        for path in paths
+    }
 
 
 TITLE_PATTERNS = [  # most specific first; a title line naming several types resolves to the first match
@@ -84,14 +171,27 @@ def _words(page: pymupdf.Page) -> list[tuple]:
     return out
 
 
-def _ocr_page(page: pymupdf.Page) -> str:
-    """Tesseract fallback at 300 DPI for pages without a text layer."""
+def _ocr_page(page: pymupdf.Page) -> tuple[str, OCRStatus, str | None]:
+    """Tesseract fallback at 300 DPI; return explicit failure/skipped status instead of empty success."""
     if not shutil.which("tesseract"):
-        return ""
-    with tempfile.TemporaryDirectory() as tmp:
-        img = Path(tmp) / "page.png"
-        page.get_pixmap(dpi=300).save(img)
-        return subprocess.run(["tesseract", str(img), "-", "--psm", "6"], capture_output=True, text=True).stdout
+        return "", OCRStatus.SKIPPED, "Tesseract executable not found"
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            img = Path(tmp) / "page.png"
+            page.get_pixmap(dpi=300).save(img)
+            result = subprocess.run(
+                ["tesseract", str(img), "-", "--psm", "6"],
+                capture_output=True, text=True, timeout=60,
+            )
+    except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
+        return "", OCRStatus.FAILED, f"{type(exc).__name__}: {exc}"
+    if result.returncode:
+        detail = result.stderr.strip() or f"Tesseract exited with status {result.returncode}"
+        return "", OCRStatus.FAILED, detail[:240]
+    text = norm(result.stdout)
+    if not text.strip():
+        return "", OCRStatus.FAILED, "Tesseract returned no readable text"
+    return text, OCRStatus.SUCCEEDED, None
 
 
 def _page_texts(doc: pymupdf.Document) -> list[PageText]:
@@ -101,7 +201,16 @@ def _page_texts(doc: pymupdf.Document) -> list[PageText]:
         if text.strip():
             out.append(PageText(page=page.number + 1, text=text))
         else:
-            out.append(PageText(page=page.number + 1, text=_ocr_page(page), ocr=True))
+            has_images = bool(page.get_images(full=True))
+            has_drawings = bool(page.get_drawings())
+            if not has_images and not has_drawings:
+                out.append(PageText(page=page.number + 1, text="", blank=True))
+                continue
+            ocr_text, status, error = _ocr_page(page)
+            out.append(PageText(
+                page=page.number + 1, text=ocr_text, ocr=True, ocr_status=status,
+                ocr_error=error, image_only=has_images,
+            ))
     return out
 
 
