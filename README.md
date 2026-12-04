@@ -65,7 +65,11 @@ uv run uvicorn agent_on_duty.api:app --port 8000
 cd web && npm install && npx next dev -p 3100
 ```
 
-Benchmark: `uv run python scripts/run_benchmark.py --tag full` then `uv run python scripts/evaluate.py --tag full`.
+Benchmark: generate the packages, run `uv run pytest`, then execute
+`uv run python scripts/run_benchmark.py --tag bench1 --runs 3` and
+`uv run python scripts/evaluate.py --tag bench1`. OCR evidence loss above 0.0% marks the run incomplete.
+See [`docs/benchmark-validation.md`](docs/benchmark-validation.md) for the required regression commands,
+OCR metric definitions, and clean-environment pre-submission checklist.
 The legacy Streamlit UI (`src/agent_on_duty/ui/app.py`) is superseded by `web/`.
 
 Layout: `src/agent_on_duty/{schemas.py, tools/, extraction/, retrieval/, agent/, audit/, ui/}`,

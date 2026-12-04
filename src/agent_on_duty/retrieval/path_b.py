@@ -17,7 +17,7 @@ from pathlib import Path
 
 import yaml
 
-from agent_on_duty.extraction.extract import DocType, ExtractedDocument, extract_package
+from agent_on_duty.extraction.extract import DocType, ExtractedDocument, extract_package, ocr_report
 
 NUMBERED_RE = re.compile(r"^(\d{1,2})\.\s+([A-Z][A-Z0-9 ,&/\-–’'()]{3,})$")   # "27.  SURCHARGES AND ..."
 PARAGRAPH_RE = re.compile(r"^§\s*(\d{1,2})$")                                     # "§ 28" + title on next line
@@ -48,12 +48,26 @@ def _title(text: str) -> str:
     return re.sub(r"(?<=[’'])S\b", "s", text.title())
 
 
+def _ocr_page_metadata(doc: ExtractedDocument, pages: list[int]) -> list[dict]:
+    return [
+        {"page": p.page, "triggered": p.ocr, "status": p.ocr_status.value, "error": p.ocr_error,
+         "blank": p.blank, "image_only": p.image_only}
+        for p in doc.pages if p.page in pages
+    ]
+
+
+def _remove_generated_concepts(out_dir: Path) -> None:
+    for concept in out_dir.rglob("*.md"):
+        concept.unlink()
+
+
 def _record_concept(doc: ExtractedDocument, links: list[tuple[str, str]]) -> str:
     rec = doc.record
     priced = doc.doc_type in (DocType.INVOICE, DocType.PURCHASE_ORDER)
     pages = [p.page for p in doc.pages] or [1]
     meta = {"type": doc.doc_type.value, "title": f"{TITLES[doc.doc_type]} {doc.filename.removesuffix('.pdf')}",
-            "source_document": doc.filename, "page": pages[0], "pages": pages}
+            "source_document": doc.filename, "page": pages[0], "pages": pages,
+            "ocr_pages": _ocr_page_metadata(doc, pages)}
     body = [f"# {meta['title']}", "", f"**Source file (use as `document` field):** {doc.filename}", ""]
     header = {k: v for k, v in rec.model_dump(exclude={"lines", "surcharges", "source"}).items() if v not in (None, "")}
     body += [f"- **{_label(k)}:** {v}" for k, v in header.items()] + [""]
@@ -66,6 +80,10 @@ def _record_concept(doc: ExtractedDocument, links: list[tuple[str, str]]) -> str
         body += [f"| {ln.item_no} | {ln.quantity} |" for ln in rec.lines]
     if getattr(rec, "surcharges", None):
         body += ["", "## Additional Charges", ""] + [f"- {s.label}: {s.amount}" for s in rec.surcharges]
+    ocr_pages = [p for p in doc.pages if p.ocr and p.text.strip()]
+    if ocr_pages:
+        body += ["", "## OCR Evidence", ""]
+        body += [f"[page {p.page}]\n{p.text.strip()}" for p in ocr_pages]
     if links:
         body += ["", "## Related", ""] + [f"- [{label}]({target})" for label, target in links]
     return _frontmatter(meta) + "\n".join(body) + "\n"
@@ -125,7 +143,8 @@ def _msa_concepts(doc: ExtractedDocument) -> dict[str, str]:
             name = name.replace(".md", "_2.md")
         used.add(name)
         meta = {"type": "msa_section", "title": sec["title"], "clause_id": sec["clause_id"],
-                "source_document": doc.filename, "page": sec["pages"][0], "pages": sec["pages"]}
+                "source_document": doc.filename, "page": sec["pages"][0], "pages": sec["pages"],
+                "ocr_pages": _ocr_page_metadata(doc, sec["pages"])}
         pages = f"page {sec['pages'][0]}" if len(sec["pages"]) == 1 else f"pages {sec['pages'][0]}–{sec['pages'][-1]}"
         files[f"msa/{name}"] = _frontmatter(meta) + f"# {sec['clause_id']} {sec['title']}\n\n" + "\n".join(sec["lines"]) \
             + "\n\n[MSA index](index.md)\n"
@@ -137,7 +156,8 @@ def _msa_concepts(doc: ExtractedDocument) -> dict[str, str]:
 
 def _text_concept(doc: ExtractedDocument, title: str) -> str:
     meta = {"type": doc.doc_type.value, "title": title, "source_document": doc.filename, "page": 1,
-            "pages": [p.page for p in doc.pages]}
+            "pages": [p.page for p in doc.pages],
+            "ocr_pages": _ocr_page_metadata(doc, [p.page for p in doc.pages])}
     body = "\n".join(f"[page {p.page}]\n{p.text.strip()}" for p in doc.pages)
     return _frontmatter(meta) + f"# {title}\n\n{body}\n\n[Package index](index.md)\n"
 
@@ -152,11 +172,13 @@ def convert_contract(doc: ExtractedDocument, out_dir: Path) -> dict:
     files = _msa_concepts(doc) if doc.doc_type == DocType.MSA else \
         {"guideline.md": _text_concept(doc, f"Purchasing guideline ({doc.filename})")}
     out_dir.mkdir(parents=True, exist_ok=True)
+    _remove_generated_concepts(out_dir)
     for rel, content in files.items():
         (out_dir / rel).parent.mkdir(parents=True, exist_ok=True)
         (out_dir / rel).write_text(content, encoding="utf-8")
     stats = {"path": "B", "concepts": len(files), "build_seconds": round(time.perf_counter() - t0, 3),
-             "storage_bytes": sum(f.stat().st_size for f in out_dir.rglob("*.md"))}
+             "storage_bytes": sum(f.stat().st_size for f in out_dir.rglob("*.md")),
+             "ocr_metrics": ocr_report([doc], source_id=out_dir.name, source_type="contract")}
     (out_dir / "build.json").write_text(json.dumps(stats, indent=1))
     return stats
 
@@ -205,6 +227,7 @@ def convert(package_dir: Path, out_dir: Path, pkg=None, t_extract: float | None 
     files["index.md"] = _frontmatter({"type": "index", "title": pkg.package_id}) + "\n".join(index) + "\n"
 
     out_dir.mkdir(parents=True, exist_ok=True)
+    _remove_generated_concepts(out_dir)
     for rel, content in files.items():
         if not content:  # mounted from the library
             continue
@@ -215,6 +238,7 @@ def convert(package_dir: Path, out_dir: Path, pkg=None, t_extract: float | None 
         "extract_seconds": round(t_extract or 0, 3), "build_seconds": round(time.perf_counter() - t0 + (t_extract or 0), 3),
         "storage_bytes": sum(f.stat().st_size for f in out_dir.rglob("*.md")),
         "documents": [{"file": d.filename, "type": d.doc_type.value} for d in pkg.documents],
+        "ocr_metrics": ocr_report(pkg.documents, source_id=pkg.package_id, source_type="package"),
     }
     (out_dir / "build.json").write_text(json.dumps(stats, indent=1))
     return stats
@@ -226,6 +250,7 @@ class PathBBundle:
         self.root = root.resolve()
         self.mounts = {k: v.resolve() for k, v in (mounts or {}).items()}
         self._pdf_map: dict[str, str] | None = None
+        self._file_cache: dict[Path, tuple[int, int, str, dict]] = {}
 
     def _source_to_concept(self) -> dict[str, str]:
         """Reverse index: source PDF filename -> concept file path (lazy, built once).
@@ -237,33 +262,22 @@ class PathBBundle:
 
         def _scan(directory: Path, prefix: str):
             for md in directory.rglob("*.md"):
-                try:
-                    text = md.read_text(encoding="utf-8")
-                    if not text.startswith("---"):
-                        continue
-                    meta = yaml.safe_load(text.split("---")[1])
-                    src = meta.get("source_document")
-                    if not src:
-                        continue
-                    rel = (prefix + "/" + str(md.relative_to(directory))).lstrip("/")
-                    if src not in mapping or rel.endswith("index.md"):
-                        mapping[src] = rel
-                except Exception:
-                    pass
+                _, meta = self._read_file(md)
+                src = meta.get("source_document")
+                if not src:
+                    continue
+                rel = (prefix + "/" + str(md.relative_to(directory))).lstrip("/")
+                if src not in mapping or rel.endswith("index.md"):
+                    mapping[src] = rel
 
         _scan(self.root, "")
         for key, mount_path in self.mounts.items():
             if mount_path.is_dir():
                 _scan(mount_path, key)
             elif mount_path.is_file() and mount_path.suffix == ".md":
-                try:
-                    text = mount_path.read_text(encoding="utf-8")
-                    if text.startswith("---"):
-                        meta = yaml.safe_load(text.split("---")[1])
-                        if src := meta.get("source_document"):
-                            mapping[src] = key
-                except Exception:
-                    pass
+                _, meta = self._read_file(mount_path)
+                if src := meta.get("source_document"):
+                    mapping[src] = key
 
         self._pdf_map = mapping
         return mapping
@@ -277,9 +291,24 @@ class PathBBundle:
             return self.mounts[rel].parent, self.mounts[rel]
         return self.root, (self.root / rel).resolve()
 
-    def read(self, path: str) -> str:
-        """Open a concept or index file; paths are relative to the bundle root and sandboxed to it (or a mount).
-        PDF filenames are automatically mapped to their concept file so the agent can use either name."""
+    def _read_file(self, target: Path) -> tuple[str, dict]:
+        stat = target.stat()
+        signature = (stat.st_mtime_ns, stat.st_size)
+        cached = self._file_cache.get(target)
+        if cached and cached[:2] == signature:
+            return cached[2], cached[3]
+        text = target.read_text(encoding="utf-8")
+        meta = {}
+        if text.startswith("---"):
+            loaded = yaml.safe_load(text.split("---", 2)[1])
+            if loaded is not None and not isinstance(loaded, dict):
+                raise ValueError(f"invalid OKF metadata in {target}")
+            meta = loaded or {}
+        self._file_cache[target] = (*signature, text, meta)
+        return text, meta
+
+    def read_with_meta(self, path: str) -> tuple[str, dict]:
+        """Open a concept and its metadata once; paths are sandboxed to the bundle or a mount."""
         # Transparently map PDF filenames to their OKF concept equivalents.
         if path.lower().endswith(".pdf"):
             concept = self._source_to_concept().get(path)
@@ -293,8 +322,11 @@ class PathBBundle:
         if not target.exists() or target.suffix != ".md":
             available = "index.md, invoice.md, purchase_order.md, delivery_note.md, goods_receipt.md, guideline.md, msa/index.md"
             raise FileNotFoundError(f"{path} — use concept filenames or start with index.md. Available: {available}")
-        return target.read_text(encoding="utf-8")
+        return self._read_file(target)
+
+    def read(self, path: str) -> str:
+        """Open a concept or index file; paths are relative to the bundle root and sandboxed to it (or a mount)."""
+        return self.read_with_meta(path)[0]
 
     def meta(self, path: str) -> dict:
-        text = self.read(path)
-        return yaml.safe_load(text.split("---")[1]) if text.startswith("---") else {}
+        return self.read_with_meta(path)[1]
