@@ -18,8 +18,7 @@ import pandas as pd
 import streamlit as st
 
 from agent_on_duty import pipeline
-from agent_on_duty.audit.store import RecommendationWriter, approve, list_verifications
-from agent_on_duty.schemas import Decision
+from agent_on_duty.audit.store import RecommendationWriter, list_verifications
 
 ROOT = Path(__file__).resolve().parents[3]  # noqa: E305
 DATA = ROOT / "data"
@@ -362,23 +361,7 @@ def page_approvals():
             val.markdown(f'<div class="aod-kpi"><div class="lbl">Impact</div><div class="val">€{r["impact_eur"]:,.0f}</div></div>',
                          unsafe_allow_html=True)
             render_findings(audit)
-            with st.form(f"decide-{r['id']}", border=False):
-                f1, f2 = st.columns([1, 2])
-                reviewer = f1.text_input("Reviewer", key=f"rv-{r['id']}")
-                choice = f2.radio("Decision", ["Confirm recommendation", "Override", "Reject invoice"],
-                                  horizontal=True, key=f"ch-{r['id']}")
-                reason = st.text_input("Override reason (required for override)", key=f"rs-{r['id']}")
-                if st.form_submit_button("Record decision", type="primary"):
-                    decision = {"Confirm recommendation": Decision.APPROVED, "Override": Decision.OVERRIDDEN,
-                                "Reject invoice": Decision.REJECTED}[choice]
-                    if not reviewer.strip():
-                        st.error("Reviewer name is required.")
-                    else:
-                        try:
-                            approve(DB, r["id"], decision, reviewer.strip(), reason.strip() or None)
-                            st.rerun()
-                        except ValueError as e:
-                            st.error(str(e))
+            st.info("Use the web workstation for manager decisions, payment confirmation and retries.")
 
     if len(reviewed):
         with card():

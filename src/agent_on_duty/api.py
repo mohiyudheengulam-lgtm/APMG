@@ -11,23 +11,27 @@ import json
 import queue
 import re
 import shutil
+import sqlite3
 import threading
 import uuid
+from contextlib import closing, contextmanager
 from dataclasses import asdict
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
+from typing import Literal
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 import tempfile
 
 from agent_on_duty import contracts, pipeline
 from agent_on_duty.extraction.check import check_package
 from agent_on_duty.extraction.extract import extract_package
-from agent_on_duty.audit.store import RecommendationWriter, approve, list_verifications
+from agent_on_duty.audit import actions, store
+from agent_on_duty.audit.store import RecommendationWriter, list_verifications
 from agent_on_duty.schemas import Decision
 
 from agent_on_duty.paths import INDEX, PACKAGES, RESULTS, UPLOADS, WEB_BUILD
@@ -64,7 +68,7 @@ def _package_dir(pkg: str) -> Path:
 def _audit(path: str) -> dict:
     try:
         return json.loads(Path(path).read_text())
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeError, json.JSONDecodeError):
         return {}
 
 
@@ -141,29 +145,149 @@ def verification(vid: str, source: str = "app"):
     if row is None:
         raise HTTPException(404)
     audit = _audit(row["audit_path"])
-    gt_file = _package_dir(row["package_id"]) / "ground_truth.json" if row["package_id"] else None
+    gt_file = None
+    if row["package_id"]:
+        try:
+            gt_file = _package_dir(row["package_id"]) / "ground_truth.json"
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+            # The stored verification still exists when its original package is unavailable.
     expected = json.loads(gt_file.read_text())["expected_recommendation"] if gt_file and gt_file.exists() else None
-    return {"row": dict(row), "audit": audit, "expected": expected}
+    public_row = {k: v for k, v in row.items() if k not in ("audit_path", "recommendation_json")}
+    return {"row": public_row, "audit": audit, "expected": expected}
 
 
-class DecisionIn(BaseModel):
+class WorkflowActor(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    reviewer: str = Field(min_length=1)
+    role: Literal["manager", "procurement"]
+
+
+class ConfirmedPaymentIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    supplier: str = Field(min_length=1)
+    invoice_number: str = Field(min_length=1)
+    amount: str = Field(pattern=r"^[0-9]+(?:\.[0-9]+)?$")
+    currency: str = Field(pattern=r"^[A-Z]{3}$")
+    evidence: str = Field(min_length=1)
+    confirmed: Literal[True]
+
+    def for_actor(self, vid: str, actor: WorkflowActor) -> actions.PaymentConfirmation:
+        try:
+            return actions.PaymentConfirmation(
+                **self.model_dump(exclude={"amount", "confirmed"}), amount=Decimal(self.amount),
+                verification_id=vid, actor=actor.reviewer, role=actor.role,
+            )
+        except ValidationError:
+            raise HTTPException(422, "A positive confirmed payable amount and complete evidence are required.") from None
+
+
+class DecisionIn(WorkflowActor):
     decision: Decision
-    reviewer: str
     override_reason: str | None = None
+    payment: ConfirmedPaymentIn | None = None
+
+
+class ConfirmationIn(WorkflowActor):
+    payment: ConfirmedPaymentIn
+
+
+def _workflow_db(vid: str, source: str, actor: WorkflowActor | None = None) -> Path:
+    _safe(vid)
+    db = APP_DIR / "aod.sqlite"
+    if source != "app" or not store.is_workstation_db(db):
+        raise HTTPException(403, "Financial workflow operations require a workstation verification.")
+    if actor is not None and actor.role != "manager":
+        raise HTTPException(403, "A simulated manager is required for this operation.")
+    if not db.is_file():
+        raise HTTPException(404, "Verification not found.")
+    return db
+
+
+@contextmanager
+def _workflow_errors():
+    try:
+        yield
+    except KeyError:
+        raise HTTPException(404, "Verification or linked action not found.") from None
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        raise HTTPException(503, "Audit file error. Refresh the stored decision before continuing.") from None
+    except sqlite3.Error:
+        raise HTTPException(503, "Database operation interrupted. Refresh the stored state.") from None
+    except ValidationError:
+        raise HTTPException(409, "Stored workflow data requires review.") from None
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+
+
+def _stored_workflow(db: Path, vid: str):
+    with closing(store.connect(db)) as con, con:
+        con.execute("BEGIN")
+        row = con.execute(
+            """SELECT v.run_status, v.recommendation, v.review_state, d.decision, d.reviewer,
+                      d.override_reason, s.role,
+                      EXISTS(SELECT 1 FROM payment_confirmations WHERE verification_id = v.id) AS confirmed
+               FROM verifications v LEFT JOIN decisions d ON d.verification_id = v.id
+               LEFT JOIN workflow_signoffs s ON s.verification_id = v.id WHERE v.id = ?""", (vid,),
+        ).fetchone()
+        if row is None:
+            raise KeyError(vid)
+        ledger = {r["action_id"]: dict(r) for r in con.execute(
+            "SELECT action_id, outcome, amount, currency FROM payment_ledger WHERE verification_id = ?", (vid,),
+        )}
+        outcomes = []
+        eligible = row["run_status"] == "finished" and bool(row["recommendation"])
+        for action in store.list_actions(con, vid):
+            # Stored SQLite errors may contain internal details. Expose business validation messages only.
+            error = action["error"]
+            if error and error not in actions.PUBLIC_ACTION_ERRORS:
+                error = "The action could not be recorded. Review the local audit before retrying."
+            retryable = (eligible and row["role"] == "manager" and action["status"] in ("PENDING", "FAILED")
+                         and action["action_type"] in actions.LEDGER_OUTCOMES)
+            outcomes.append({"id": action["id"], "type": action["action_type"], "status": action["status"],
+                             "attempt_count": action["attempt_count"], "error": error, "retryable": retryable,
+                             "ledger": ledger.get(action["id"])})
+        return {"decision": row["decision"], "reviewer": row["reviewer"], "reason": row["override_reason"],
+                "decision_eligible": eligible and row["review_state"] == "PENDING_REVIEW" and not row["decision"],
+                "flagged": bool(row["recommendation"] and row["recommendation"] != "NO_DISCREPANCY"),
+                "needs_confirmation": not row["confirmed"] and any(
+                    a["retryable"] and a["type"] == "AUTHORIZE_PAYMENT" for a in outcomes),
+                "actions": outcomes}
+
+
+@app.get("/api/verifications/{vid}/actions")
+def workflow(vid: str, source: str = "app"):
+    db = _workflow_db(vid, source)
+    with _workflow_errors():
+        return _stored_workflow(db, vid)
 
 
 @app.post("/api/verifications/{vid}/decision")
 def decide(vid: str, body: DecisionIn, source: str = "app"):
-    if not body.reviewer.strip():
-        raise HTTPException(400, "reviewer is required")
-    try:
-        md = approve(_source_dir(source) / "aod.sqlite", _safe(vid), body.decision, body.reviewer.strip(),
-                     (body.override_reason or "").strip() or None)
-    except KeyError:
-        raise HTTPException(404)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    return json.loads(md.model_dump_json())
+    db = _workflow_db(vid, source, body)
+    with _workflow_errors():
+        actions.decide_and_run(db, vid, body.decision, body.reviewer, role=body.role, reason=body.override_reason,
+                               confirmation=body.payment.for_actor(vid, body) if body.payment else None)
+        return _stored_workflow(db, vid)
+
+
+@app.post("/api/verifications/{vid}/payment-confirmation")
+def confirm_payment(vid: str, body: ConfirmationIn, source: str = "app"):
+    db = _workflow_db(vid, source, body)
+    with _workflow_errors():
+        actions.confirm_missing_payment(db, body.payment.for_actor(vid, body))
+        return _stored_workflow(db, vid)
+
+
+@app.post("/api/verifications/{vid}/actions/{action_id}/retry")
+def retry(vid: str, action_id: str, body: WorkflowActor, source: str = "app"):
+    db = _workflow_db(vid, source, body)
+    with _workflow_errors():
+        actions.retry_action(db, vid, _safe(action_id), reviewer=body.reviewer, role=body.role)
+        return _stored_workflow(db, vid)
 
 
 # ------------------------------------------------------------------ packages
