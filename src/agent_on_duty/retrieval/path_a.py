@@ -15,6 +15,7 @@ from agent_on_duty.retrieval.corpus import TOKEN_RE, segments
 EMBED_MODEL = "nomic-embed-text"
 EMBED_DIM = 768  # nomic-embed-text vector size; only used to create an empty index when there is no text
 CHUNK_TOKENS, OVERLAP, TOP_K = 500, 50, 5
+EMBED_BATCH = 32  # chunks sent to Ollama per request; only changes speed/memory, never the embeddings
 
 
 class Chunk(BaseModel):
@@ -49,6 +50,17 @@ MODEL_MISSING = (f"The embedding model '{EMBED_MODEL}' isn't downloaded in Ollam
 
 
 def _embed(texts: list[str], prefix: str) -> np.ndarray:
+    """Embed texts in batches of EMBED_BATCH, so a big contract doesn't go to Ollama as one huge request.
+    Each text is embedded on its own either way, so the vectors are the same as sending everything at once."""
+    if not texts:
+        return np.zeros((0, EMBED_DIM), dtype="float32")
+    vecs = np.concatenate([_embed_batch(texts[i:i + EMBED_BATCH], prefix)
+                           for i in range(0, len(texts), EMBED_BATCH)])
+    faiss.normalize_L2(vecs)
+    return vecs
+
+
+def _embed_batch(texts: list[str], prefix: str) -> np.ndarray:
     try:
         resp = ollama.embed(model=EMBED_MODEL, input=[prefix + t for t in texts])
     except ConnectionError:
@@ -58,9 +70,7 @@ def _embed(texts: list[str], prefix: str) -> np.ndarray:
         if e.status_code == 404:
             raise OllamaUnavailableError(MODEL_MISSING) from None
         raise
-    vecs = np.array(resp.embeddings, dtype="float32")
-    faiss.normalize_L2(vecs)
-    return vecs
+    return np.array(resp.embeddings, dtype="float32")
 
 
 class PathAIndex:
@@ -143,4 +153,3 @@ class MultiIndex:
         qvec = _embed([query], "search_query: ")
         hits = [h for ix in indexes for h in ix.search_scored(qvec, k)]
         return [c for _, c in sorted(hits, key=lambda h: -h[0])[:k]]
-
