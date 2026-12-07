@@ -1,18 +1,21 @@
 """Evaluation (Exposé §6.3–6.5): audit records + ground truth → results/<tag>/summary.md and CSVs.
 
-    uv run python scripts/evaluate.py --tag full
-    uv run python scripts/evaluate.py --tag full-assisted --assisted
+    uv run python scripts/evaluate.py --tag bench1
+    uv run python scripts/evaluate.py --tag pilot
 """
 
 import argparse
 import csv
+import hashlib
 import json
 import statistics
 from collections import defaultdict
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+from agent_on_duty import contracts, pipeline
 from agent_on_duty.audit.store import decisions_without_signoff
+from agent_on_duty.extraction.extract import merge_ocr_reports, ocr_sensitivity_pairs
 
 FLAGS = ["FLAGGED_PRICE_MISMATCH", "FLAGGED_QUANTITY_MISMATCH", "FLAGGED_LINE_TOTAL_MISMATCH",
          "FLAGGED_SURCHARGE", "FLAGGED_MISSING_DOCUMENT"]
@@ -86,6 +89,63 @@ def evidence_complete(run: dict, gt: dict) -> bool:
     return run["recommendation"] is not None
 
 
+def ocr_impact(run: dict) -> dict:
+    """Relate failed OCR source pages to the pages actually returned by retrieval tools."""
+    failed_pages = {
+        (doc["document"], page["page"])
+        for doc in (run.get("ocr_metrics") or {}).get("documents", [])
+        for page in doc["pages"]
+        if page["ocr_status"] in ("failed", "skipped")
+    }
+    retrieved = {
+        (item["document"], item["page"])
+        for item in run.get("retrieved_evidence", [])
+    }
+    affected_pages = failed_pages & retrieved
+    return {
+        "failed_pages": len(failed_pages),
+        "retrieved_failed_pages": len(affected_pages),
+        "affected": bool(failed_pages),
+        "retrieved_affected": bool(affected_pages),
+    }
+
+
+def dataset_integrity_issues(data: Path, manifest: dict) -> list[str]:
+    expected = manifest.get("dataset_fingerprints")
+    package_ids = manifest.get("packages")
+    if not isinstance(expected, dict) or not isinstance(package_ids, list):
+        return ["Manifest is missing package and ground-truth fingerprints."]
+    if set(expected) != set(package_ids):
+        return ["Manifest package list does not match its fingerprint inventory."]
+
+    issues = []
+    for package_id in package_ids:
+        package = data / package_id
+        if not package.is_dir() or not (package / "ground_truth.json").is_file():
+            issues.append(f"Benchmark package or ground truth is missing: {package_id}")
+            continue
+        digest = hashlib.sha256()
+        pdfs = sorted(package.glob("*.pdf"))
+        for pdf in pdfs:
+            digest.update(pdf.name.encode())
+            with pdf.open("rb") as source:
+                for block in iter(lambda: source.read(1024 * 1024), b""):
+                    digest.update(block)
+        actual = {
+            "pdfs_sha256": digest.hexdigest(),
+            "ground_truth_sha256": hashlib.sha256((package / "ground_truth.json").read_bytes()).hexdigest(),
+        }
+        if actual != expected[package_id]:
+            issues.append(f"Package input fingerprint changed: {package_id}")
+
+    library_fingerprint = manifest.get("contract_library_fingerprint")
+    if not library_fingerprint:
+        issues.append("Manifest is missing the contract-library fingerprint.")
+    elif library_fingerprint != pipeline.contract_library_fingerprint(contracts.LIBRARY):
+        issues.append("Contract-library fingerprint changed since the benchmark run.")
+    return issues
+
+
 def error_cause(run: dict, gt: dict) -> str | None:
     """First-pass cause attribution (§6.5 step 5); flagged runs are reviewed manually afterwards."""
     if predicted_flags(run) == set(gt["expected_flags"]) and run["recommendation"] is not None:
@@ -123,6 +183,98 @@ def evaluate(tag: str, data: Path, index: Path, mode: str = "research") -> dict:
     out = Path("results") / tag
     runs = [json.loads(f.read_text()) for f in sorted((out / "audit").glob("*.json"))]
     runs = [r for r in runs if r.get("mode", "research") == mode]  # never mix research and assisted runs
+    manifest_path = out / "manifest.json"
+    run_manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
+    integrity_issues = dataset_integrity_issues(data, run_manifest) if run_manifest else [
+        "Benchmark manifest is missing."
+    ]
+    ocr_reports = [r["ocr_metrics"] for r in runs if isinstance(r.get("ocr_metrics"), dict)]
+    run_ocr_impacts = [ocr_impact(r) for r in runs]
+    ocr_run_failures = sum(impact["affected"] for impact in run_ocr_impacts)
+    ocr_retrieved_failures = sum(impact["retrieved_affected"] for impact in run_ocr_impacts)
+    ocr_retrieved_failed_pages = sum(impact["retrieved_failed_pages"] for impact in run_ocr_impacts)
+    ocr_run_missing = len(runs) - len(ocr_reports)
+    ocr_dataset = run_manifest.get("ocr")
+    if not isinstance(ocr_dataset, dict):
+        ocr_dataset = merge_ocr_reports(ocr_reports)
+        affected_packages = {
+            package_id
+            for source in ocr_dataset["documents"]
+            if any(page["ocr_status"] in {"failed", "skipped"} for page in source["pages"])
+            for package_id in source.get("affected_package_ids", [])
+        }
+        ocr_dataset["potentially_affected_package_ids"] = sorted(affected_packages)
+        ocr_dataset["potentially_affected_packages"] = len(affected_packages)
+    threshold = run_manifest.get("ocr_evidence_loss_threshold_percent", 0.0)
+    expected_status = run_manifest.get("benchmark_status")
+    expected_verifications = run_manifest.get("expected_verifications")
+    sensitivity_path = out / "ocr_sensitivity.json"
+    sensitivity = json.loads(sensitivity_path.read_text()) if sensitivity_path.exists() else {}
+    required_sensitivity_pairs = ocr_sensitivity_pairs(ocr_dataset, run_manifest.get("paths", []))
+    completed_sensitivity_pairs = {
+        (item.get("package_id"), item.get("path"))
+        for item in sensitivity.get("comparisons", [])
+    }
+    expected_sensitivity_settings = {
+        "model": run_manifest.get("model"),
+        "run_options": run_manifest.get("run_options"),
+        "think": run_manifest.get("think"),
+        "max_steps": run_manifest.get("max_steps"),
+    }
+    sensitivity_issues = []
+    if ocr_dataset.get("ocr_successful_pages", 0) and not required_sensitivity_pairs:
+        sensitivity_issues.append("Successful OCR pages cannot be mapped to benchmark package/path pairs.")
+    elif required_sensitivity_pairs and (
+        sensitivity.get("status") != "complete"
+        or completed_sensitivity_pairs != required_sensitivity_pairs
+        or len(sensitivity.get("comparisons", [])) != len(required_sensitivity_pairs)
+        or sensitivity.get("model_settings") != expected_sensitivity_settings
+    ):
+        sensitivity_issues.append(
+            "Successful OCR pages require complete paired sensitivity results; run "
+            f"`uv run python scripts/run_ocr_sensitivity.py --tag {tag}`."
+        )
+    verification_count_mismatch = (
+        isinstance(expected_verifications, int) and expected_verifications != len(runs)
+    )
+    ocr_incomplete = (
+        expected_status in {"incomplete", "preparing", "running"}
+        or bool(run_manifest.get("benchmark_eligibility_issues"))
+        or bool(integrity_issues)
+        or bool(sensitivity_issues)
+        or ocr_dataset.get("evidence_loss_percent", 0) > threshold
+        or ocr_run_failures > 0
+        or run_manifest.get("completed_verifications", 0) < run_manifest.get("expected_verifications", 0)
+        or verification_count_mismatch
+    )
+    ocr_status = "incomplete" if ocr_incomplete else (
+        "unverified" if expected_status != "complete" or ocr_run_missing or expected_verifications is None
+        else expected_status
+    )
+    ocr_summary = {
+        **ocr_dataset,
+        "benchmark_status": ocr_status,
+        "evidence_loss_threshold_percent": threshold,
+        "ocr_failure_affected_verifications": ocr_run_failures,
+        "ocr_failure_pages_retrieved": ocr_retrieved_failed_pages,
+        "verifications_retrieving_ocr_failure_pages": ocr_retrieved_failures,
+        "verifications_missing_ocr_metrics": ocr_run_missing,
+        "potentially_affected_verifications": ocr_run_failures,
+        "benchmark_status_reason": run_manifest.get("benchmark_status_reason"),
+        "data_integrity_issues": integrity_issues,
+        "sensitivity_issues": sensitivity_issues,
+        "outcome_sensitivity": (
+            f"Paired counterfactuals: {len(completed_sensitivity_pairs)}; recommendations changed in "
+            f"{sensitivity.get('recommendations_changed', 0)} "
+            f"({sensitivity.get('recommendation_sensitivity_percent', 0):.1f}%); retrieval changed in "
+            f"{sensitivity.get('retrieval_changed_comparisons', 0)}; ground-truth correctness changed in "
+            f"{sensitivity.get('correctness_changed_comparisons', 0)}."
+            if required_sensitivity_pairs and not sensitivity_issues else
+            "Not measured: successful OCR pages require paired successful-OCR versus failed-OCR reruns."
+            if required_sensitivity_pairs or ocr_dataset.get("ocr_successful_pages", 0) else
+            "Not applicable: no OCR-successful pages were present for a paired counterfactual."
+        ),
+    }
     gts = {p.name: json.loads((p / "ground_truth.json").read_text()) for p in data.iterdir() if p.is_dir()}
     by_path = defaultdict(list)
     for r in runs:
@@ -163,13 +315,21 @@ def evaluate(tag: str, data: Path, index: Path, mode: str = "research") -> dict:
             tool_calls += n_calls
             latencies.append(r["seconds_total"])
             tokens.append(r["prompt_tokens_total"])
+            ocr_run = ocr_impact(r)
             per_run_rows.append({
                 "package_id": r["package_id"], "path": path, "run": r.get("run"), "case_type": gt["case_type"],
                 "status": r["run_status"], "expected": gt["expected_recommendation"], "predicted": r["recommendation"],
                 "correct": correct_rec, "field_em": f"{fc}/{ft}", "calc_em": f"{cc}/{ct}", "citation": f"{ci}/{cit}",
                 "seconds": r["seconds_total"], "prompt_tokens": r["prompt_tokens_total"], "steps": len(r["steps"]),
                 "tool_calls": n_calls, "invalid_tool_calls": r["invalid_tool_calls"], "cause": cause or "",
+                "ocr_failed_pages": (r.get("ocr_metrics") or {}).get("ocr_failed_pages", 0),
+                "ocr_skipped_pages": (r.get("ocr_metrics") or {}).get("ocr_skipped_pages", 0),
+                "ocr_evidence_loss_percent": (r.get("ocr_metrics") or {}).get("evidence_loss_percent", 0.0),
+                "ocr_affected": ocr_run["affected"],
+                "ocr_failure_pages_retrieved": ocr_run["retrieved_failed_pages"],
             })
+            agg["ocr_affected"] += ocr_run["affected"]
+            agg["ocr_failure_pages_retrieved"] += ocr_run["retrieved_failed_pages"]
         n = len(rs)
         run_pkgs = {r["package_id"] for r in rs}
         builds = [json.loads(b.read_text()) for b in (index / path).glob("*/build.json") if b.parent.name in run_pkgs]
@@ -191,6 +351,8 @@ def evaluate(tag: str, data: Path, index: Path, mode: str = "research") -> dict:
             "invalid_tool_call_rate": pct(agg["invalid_calls"], tool_calls),
             "step_limit_share": pct(agg["step_limit"], n),
             "evidence_complete_share": pct(agg["evidence"], n),
+            "ocr_affected_runs": agg["ocr_affected"],
+            "ocr_failure_pages_retrieved": agg["ocr_failure_pages_retrieved"],
             "prep_build_s_total": sum(b["build_seconds"] for b in builds),
             "prep_extract_s_total": sum(b["extract_seconds"] for b in builds),
             "prep_storage_bytes": sum(b["storage_bytes"] for b in builds),
@@ -203,13 +365,21 @@ def evaluate(tag: str, data: Path, index: Path, mode: str = "research") -> dict:
 
     summary["_governance"] = {"decisions_without_signoff": decisions_without_signoff(out / "aod.sqlite")}
     summary["_routing"] = routing(summary)
+    summary["_ocr"] = ocr_summary
 
+    csv_fields = [
+        "package_id", "path", "run", "case_type", "status", "expected", "predicted", "correct",
+        "field_em", "calc_em", "citation", "seconds", "prompt_tokens", "steps", "tool_calls",
+        "invalid_tool_calls", "cause", "ocr_failed_pages", "ocr_skipped_pages", "ocr_evidence_loss_percent",
+        "ocr_affected", "ocr_failure_pages_retrieved",
+    ]
     with open(out / "runs.csv", "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=list(per_run_rows[0]))
+        w = csv.DictWriter(f, fieldnames=csv_fields)
         w.writeheader()
         w.writerows(per_run_rows)
     (out / "summary.json").write_text(json.dumps(summary, indent=1, default=str))
     (out / "summary.md").write_text(render(tag, summary))
+    (out / "ocr.json").write_text(json.dumps(ocr_summary, indent=1, default=str))
     return summary
 
 
@@ -234,7 +404,33 @@ def render(tag: str, s: dict) -> str:
     paths = [p for p in ("A", "B") if p in s]
     row = lambda label, fn: f"| {label} | " + " | ".join(fn(s[p]) for p in paths) + " |"
     f1 = lambda v: f"{v:.1f}"
+    ocr = s.get("_ocr", {})
     lines = [f"# Agent On Duty — results `{tag}`", "",
+             f"**Benchmark status: {ocr.get('benchmark_status', 'unverified').upper()}**",
+             "" if ocr.get("benchmark_status") == "complete" else
+             "> OCR reliability is incomplete or unverified; do not treat these results as benchmark conclusions.",
+             "",
+             "## OCR Statistics", "",
+             f"- Total documents processed: {ocr.get('total_documents_processed', 0)}",
+             f"- Total PDF pages processed: {ocr.get('total_pdf_pages_processed', 0)}",
+             f"- Pages Requiring OCR: {ocr.get('ocr_triggered_pages', 0)}",
+             f"- OCR Success: {ocr.get('ocr_successful_pages', 0)}",
+             f"- OCR Failures: {ocr.get('ocr_failed_pages', 0)}",
+             f"- OCR Skipped: {ocr.get('ocr_skipped_pages', 0)}",
+             f"- OCR Success Rate: {ocr.get('ocr_success_rate_percent', 100.0):.1f}%",
+             f"- Blank pages detected: {ocr.get('blank_pages_detected', 0)}",
+             f"- Image-only pages detected: {ocr.get('image_only_pages_detected', 0)}",
+             f"- Evidence loss among OCR-required pages: {ocr.get('evidence_loss_percent', 0):.1f}%",
+             f"- Documents affected by OCR failures: {ocr.get('documents_affected_by_ocr_failures', 0)}",
+             f"- Potential Evidence Loss: {ocr.get('potentially_affected_packages', 0)} procurement package(s)",
+             f"- Potential Benchmark Impact: {ocr.get('potentially_affected_verifications', 0)} verification results",
+             f"- Failed OCR pages returned by retrieval: {ocr.get('ocr_failure_pages_retrieved', 0)}",
+             f"- Verifications that retrieved failed OCR pages: "
+             f"{ocr.get('verifications_retrieving_ocr_failure_pages', 0)}",
+             f"- Evidence-loss threshold: {ocr.get('evidence_loss_threshold_percent', 0):.1f}%",
+             f"- Status detail: {'; '.join(filter(None, [ocr.get('benchmark_status_reason'), *ocr.get('data_integrity_issues', []), *ocr.get('sensitivity_issues', [])])) or 'No OCR evidence loss or input-integrity issues detected.'}",
+             f"- Outcome sensitivity: {ocr.get('outcome_sensitivity', 'not assessed')}",
+             "",
              "| Metric | " + " | ".join(f"Path {p}" for p in paths) + " |", "|---|" + "---|" * len(paths),
              row("Runs", lambda x: str(x["runs"])),
              "| **1. Accuracy** |" + " |" * len(paths),
@@ -277,7 +473,7 @@ def render(tag: str, s: dict) -> str:
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--tag", default="full")
+    ap.add_argument("--tag", default="bench1")
     ap.add_argument("--data", type=Path, default=Path("data/packages"))
     ap.add_argument("--index", type=Path, default=Path("data/index"))
     ap.add_argument("--assisted", action="store_true",

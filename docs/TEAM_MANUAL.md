@@ -97,7 +97,7 @@ exchanges), `pyproject.toml`, the agent's run settings (model, temperature, seed
 git clone git@github.com:mohiyudheengulam-lgtm/APMG.git apmg && cd apmg
 uv sync                                        # Python packages
 uv run python scripts/dataset_generator.py     # 24 packages + contract library (from the committed seeds)
-uv run pytest                                  # 26 tests, ~1 min, no AI model needed
+uv run pytest                                  # regression suite; no AI model needed
 cd web && npm install && cd ..                 # web app (needs Node.js 20+)
 scripts/dev.sh                                 # API :8000 + app http://localhost:3100 with hot reload
 ```
@@ -137,13 +137,19 @@ Rules that protect the research:
 
 Only on the agreed benchmark machine (Apple Silicon / GPU), all runs on the same machine:
 ```bash
-# Ollama settings (see SETUP.md), then:
-uv run python scripts/run_benchmark.py --tag pilot --packages PKG-001 PKG-011 PKG-023 --runs 1
-uv run python scripts/run_benchmark.py --tag full      # 24 packages × 2 paths × 3 runs, resumable
-uv run python scripts/evaluate.py --tag full           # results/full/summary.md → Benchmark page
+# Generate data and run the complete local regression suite first:
+uv sync
+uv run python scripts/dataset_generator.py
+uv run pytest
+# Configure Ollama as described in SETUP.md, then run the controlled benchmark:
+uv run python scripts/run_benchmark.py --tag bench1 --runs 3
+uv run python scripts/evaluate.py --tag bench1
 ```
 The runner refuses to start unless `OLLAMA_NUM_PARALLEL=1`, discards one warm-up run, runs sequentially and
-records hardware, software versions and settings in `results/<tag>/manifest.json`.
+records hardware, software versions, OCR metrics, and settings in `results/<tag>/manifest.json`. Any failed or
+skipped OCR page exceeds the 0.0% evidence-loss threshold and marks the result incomplete; do not report an
+incomplete result as a benchmark conclusion. See [`benchmark-validation.md`](benchmark-validation.md) for all
+regression-test commands, metric definitions, and the clean-environment validation checklist.
 
 ---
 

@@ -6,7 +6,7 @@ from ollama import ChatResponse, Message
 
 from agent_on_duty import pipeline
 from agent_on_duty.agent.react import RunStatus, Verifier
-from agent_on_duty.extraction.extract import extract_package
+from agent_on_duty.extraction.extract import OCRStatus, extract_package
 
 
 class ScriptedModel:
@@ -89,3 +89,21 @@ def test_assisted_mode_only_needs_the_msa(packages, library, tmp_path):
     assert run.mode == "assisted" and run.status == RunStatus.FINISHED
     assert run.recommendation.label == gt["expected_recommendation"]
     assert "were already extracted" in model.seen_messages[0][1]["content"]
+
+
+def test_ocr_failure_is_visible_on_verification_record(packages, library, tmp_path, monkeypatch):
+    pdir = packages[0]
+    index_root = tmp_path / "index"
+    pipeline.prepare(pdir, "B", index_root, lib=library)
+    extracted = extract_package(pdir)
+    extracted.documents[0].pages[0].ocr = True
+    extracted.documents[0].pages[0].ocr_status = OCRStatus.FAILED
+    extracted.documents[0].pages[0].ocr_error = "simulated OCR failure"
+    monkeypatch.setattr(pipeline, "extract_package", lambda _: extracted)
+    model = ScriptedModel([[("finish", {})] for _ in range(10)])
+
+    run, _ = pipeline.verify(pdir, "B", index_root, lib=library, client=model)
+
+    assert run.ocr_metrics["ocr_failed_pages"] == 1
+    assert run.ocr_metrics["documents_affected_by_ocr_failures"] == 1
+    assert any("OCR evidence is incomplete" in note for note in run.notes)

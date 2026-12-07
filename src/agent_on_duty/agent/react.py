@@ -22,6 +22,7 @@ three reasons specific to this problem:
    a framework would require unwrapping its internals to achieve the same transparency.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -307,9 +308,12 @@ class PathBTools:
         self.last_texts = {}
         for path in ReadArgs(**args).all_paths():
             try:
-                text, meta = self.bundle.read(path), self.bundle.meta(path)
-            except (FileNotFoundError, ValueError):
+                text, meta = self.bundle.read_with_meta(path)
+            except FileNotFoundError:
                 texts.append(f"=== {path} ===\nError: no such file")
+                continue
+            except ValueError as exc:
+                texts.append(f"=== {path} ===\nError: {exc}")
                 continue
             pages = meta.get("pages") or ([meta["page"]] if "page" in meta else [1])
             if "source_document" in meta:
@@ -357,6 +361,8 @@ class AgentRun:
     mode: str = "research"   # "assisted": invoice, PO and goods receipt pre-submitted from extraction
     compactions: int = 0     # retrieval results replaced by a one-line note to keep the context small
     extraction_check: dict | None = None  # self-check of the extraction (verified / uncertain + failed checks)
+    ocr_metrics: dict | None = None
+    retrieved_evidence: list[dict] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
 
     @property
@@ -713,7 +719,10 @@ class Verifier:
                 for c in calls:
                     args = dict(c.function.arguments or {})
                     result = self.dispatch(c.function.name, args)
-                    record.tool_calls.append({"name": c.function.name, "arguments": args, "result": result[:4000]})
+                    tool_call = {"name": c.function.name, "arguments": args, "result": result[:4000]}
+                    if c.function.name in retrieval_tools:
+                        tool_call["result_sha256"] = hashlib.sha256(result.encode()).hexdigest()
+                    record.tool_calls.append(tool_call)
                     messages.append({"role": "tool", "tool_name": c.function.name, "content": result})
                     if c.function.name in retrieval_tools and not result.startswith("Error"):
                         retrieved.append({"index": len(messages) - 1, "step": step, "tool": c.function.name,
@@ -732,5 +741,8 @@ class Verifier:
             self.run.status = RunStatus.ERROR
             self.run.steps.append(Step(step=len(self.run.steps) + 1, tool_calls=[], prompt_tokens=0, output_tokens=0,
                                        seconds=0, content=f"{type(e).__name__}: {e}"))
+        self.run.retrieved_evidence = [
+            {"document": document, "page": page} for document, page in sorted(self.seen)
+        ]
         self.run.seconds = round(time.perf_counter() - t_start, 3)
         return self.run
