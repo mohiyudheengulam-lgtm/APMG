@@ -26,7 +26,7 @@ export default function ApprovalsPage() {
     <>
       <PageHeader
         title="Manager approvals"
-        sub="Human-in-the-loop gate: the agent recommends; only a recorded manager decision is final."
+        sub="Review invoice evidence and stored outcomes. Managers can record financial decisions."
         right={
           <div className="inline-flex gap-1 rounded-full bg-surface-2 p-1 text-xs font-semibold">
             {(["flagged", "all"] as const).map((v) => (
@@ -50,7 +50,7 @@ export default function ApprovalsPage() {
       </div>
 
       {reviewed.length > 0 && (
-        <Card title="Decision log" className="mt-4">
+        <Card title="Decisions and action outcomes" className="mt-4">
           <table className="num w-full text-[13px]">
             <thead>
               <tr className="border-b border-line text-left text-xs text-ink-2">
@@ -66,7 +66,7 @@ export default function ApprovalsPage() {
                 <tr key={r.id} className="border-b border-line last:border-0">
                   <td className="py-1.5 pr-3 font-semibold">
                     <Link href={`/verifications/view?id=${r.id}`} className="hover:underline">
-                      {r.package_id}
+                      {r.package_id} · View outcome
                     </Link>
                   </td>
                   <td className="py-1.5 pr-3">
@@ -120,7 +120,7 @@ function PendingCard({ row, source, onDone }: { row: VerificationRow; source: st
         <Spinner />
       )}
       <div className="mt-3">
-        <DecisionForm id={row.id} source={source} onDone={onDone} />
+        <DecisionForm id={row.id} source={source} onDone={() => { onDone(); router.push(`/verifications/view?id=${row.id}`); }} />
       </div>
     </Card>
   );

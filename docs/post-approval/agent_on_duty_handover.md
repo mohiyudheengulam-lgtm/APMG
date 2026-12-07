@@ -1,0 +1,108 @@
+# Agent on Duty — synthetic demo and handover
+
+**A38 IN_PROGRESS · 2026-12-07**
+
+Feature branch `feature/sara/post-approval-actions`. Published M4 checkpoint `02f8e15da804b5f44d3826b36ca36ba38dd26301`. This handover includes the uncommitted A35 clean-approval assertion and the A34–A38 documentation and demo work.
+
+## Setup and launch
+
+Use Windows PowerShell from the checkout root. The focused run used Python 3.12.10, Node 26.13.1, Next.js 16.3.0 and Chrome 158.0.8127.89. The scripts use the existing Python and frontend dependencies. Chrome is needed for the automated check. The manual demo can use a local browser with PDF preview support. Install the existing Python lock from the repository root if the checkout lacks its project environment.
+
+```powershell
+uv sync --locked
+```
+
+Build the existing static UI in a fresh directory. On machines with a populated npm cache, `npm.cmd ci --offline --no-audit --no-fund` is the tested install command. For a first setup without that cache, omit `--offline` to resolve the existing lockfile through the configured npm registry. The demo itself runs on loopback.
+
+```powershell
+$build = Join-Path $env:TEMP ('aod-a38-build-' + [guid]::NewGuid().ToString('N'))
+$web = Join-Path $build 'web'
+New-Item -ItemType Directory -Path $web -Force | Out-Null
+Copy-Item -LiteralPath 'web/src','web/public' -Destination $web -Recurse
+Copy-Item -LiteralPath 'web/next.config.ts','web/tsconfig.json','web/eslint.config.mjs','web/postcss.config.mjs','web/package.json','web/package-lock.json' -Destination $web
+Push-Location $web
+try {
+    npm.cmd ci --offline --no-audit --no-fund
+    if ($LASTEXITCODE -ne 0) { throw 'Frontend dependency setup failed' }
+    $env:AOD_EXPORT = '1'
+    $env:NEXT_TELEMETRY_DISABLED = '1'
+    npm.cmd run build -- --webpack
+    if ($LASTEXITCODE -ne 0) { throw 'Static build failed' }
+} finally {
+    Pop-Location
+}
+```
+
+Start the isolated fixture server. It prints two links and binds a free loopback port. It creates `$run` itself and refuses an existing path. It sets `AOD_HOME` to `$run/home` before importing the app and seeds two existing synthetic recommendations plus generated source PDFs. The demo uses its own SQLite, JSON audit, reports, downloads and browser profile. Benchmark and business records are outside that data root.
+
+```powershell
+$run = Join-Path $env:TEMP ('aod-a38-demo-' + [guid]::NewGuid().ToString('N'))
+Write-Output $run
+.\.venv\Scripts\python.exe -B scripts/post_approval_demo/serve.py --run-dir $run --web-out (Join-Path $web 'out')
+```
+
+For the automated demo, open a second PowerShell terminal at the checkout root. Substitute the printed path for the run directory. The optional second argument is the Chrome executable if it differs from the default Windows installation.
+
+```powershell
+$run = '<printed run directory>'
+node scripts/post_approval_demo/check.mjs $run
+# Alternative Chrome installation
+# node scripts/post_approval_demo/check.mjs $run 'C:/path/to/chrome.exe'
+```
+
+For a manual demo, open the printed links and follow the steps below. The automated and manual versions each consume pending records. To reset, stop the fixture server with Ctrl+C and start it again with a new `$run`. The same static export can be reused. Retain the old run for evidence or discard its generated data after review. The Chrome check launches a fresh profile each time.
+
+## Demonstration script
+
+### 1. Clean invoice and local authorization
+
+1. Open the `clean` link. Select **Manager** under **Simulated role**. Verify that the recommendation has no discrepancies and is pending manager review.
+2. Enter reviewer `Demo approving manager`. Select **Approve — authorize payment** in the decision field. Enter supplier `Demo Supplier`, invoice `A38-CLEAN-001`, amount `102.3000`, currency `EUR` and evidence `Invoice.pdf page 1`. The generated PDF contains those payment details. Tick the confirmation checkbox and click **Approve — authorize payment**.
+3. Expect **Local payment authorized** (`RESOLVED`), one completed action with one attempt and one ledger outcome for `102.3000 EUR`. Expand **Workflow history** and show the decision event, the transition to local authorization pending and the successful action transition to resolved. Reload to view saved state.
+
+### 2. Rejection, revision, export and separate dispatch attestation
+
+1. Open the `lifecycle` link. As Manager `Lifecycle rejecting manager`, choose **Reject — block payment and request a report** and submit. Show the payment block, completed draft and **Report awaiting approval**. Preview v1, then approve the previewed version as `Lifecycle first approver`.
+2. As Manager `Lifecycle requesting manager`, request a revision with reason `Add the checked synthetic invoice identifier`. Expect supplier communication to be blocked while revision is open. As Procurement `Lifecycle buyer`, propose invoice number `SYN-INV-204` with citation `Receipt.pdf`, page 12, and corrective action `Please review the listed discrepancies.` Save the proposal.
+3. Switch to Manager `Lifecycle publisher` and publish v2. Show that it starts unapproved. Preview v2 and approve it as `Lifecycle fresh approver`. The v1 PDF and approval remain in history.
+4. Switch to Procurement `Lifecycle dispatch buyer`. Enter `synthetic.supplier@example.test`, tick the verification checkbox and confirm the recipient. Export and download the local `.eml`. Show the unsent draft and its approved v2 attachment. The workflow stays **Report approved, awaiting dispatch**.
+5. For this synthetic exercise, leave the draft local. Use the dispatch checkbox to simulate a human attestation and record reference `Synthetic A38 attestation` with **Record actual dispatch**. Expect **Awaiting corrected invoice** (`AWAITING_CORRECTED_INVOICE`). Expand **Workflow history** to show the dispatch event and retained timeline. Reload, confirm the attestation is still recorded and show that revisions are closed.
+
+## Evidence and scope
+
+| Check | Result |
+| --- | --- |
+| A35 historical evidence | **192 backend tests passed**, **EV01–EV12 passed**, **six Chrome checkpoints passed**. See the [evaluation record](agent_on_duty_evaluation.md) for the tested snapshot and hashes. |
+| A38 static build | PASS. Fresh copy of current frontend sources, 397 locked npm packages installed offline from cache, static webpack build and TypeScript phase completed. npm reported the existing ESLint deprecation and install-script coverage notice for `unrs-resolver`. |
+| A38 durable Chrome demo | PASS, exit 0. Six checkpoints covered clean approval and history, rejection and v1 approval, revision and fresh v2 approval, exact attachment and unchanged status at export, recovery from lost dispatch response, and persisted attestation with seven history transitions. The rejection step also simulated a lost decision response. |
+| A38 persistence and reset | PASS. Read-only SQLite and MIME inspection found two verifications, the two expected ledger outcomes, two immutable approved PDF versions, a canonical and downloaded draft with the exact v2 bytes, one attestation and both JSON audit traces. The running server initially held a Windows file lock during the reset hash check. After shutdown the duplicate run-directory launch was rejected and SQLite bytes were unchanged. |
+
+The focused run used the commands above with the existing Python environment. Temporary evidence is in `%TEMP%/aod-a38-demo-1e235881c39c4cd5a1110f96795adcd2`, including `browser.log`, `fixture.json`, the download, and the synthetic workspace. The demo scripts and build inputs are durable in the checkout. The temporary outputs are disposable. Retrieval path and effective mode are **NOT APPLICABLE** to this seeded workflow. The full backend regression and separate frontend lint were reused as historical evidence.
+
+| A38 file or output | SHA-256 |
+| --- | --- |
+| `serve.py` | `d1d8166728cd35322acbb5fd23dd47ac9ef1d270ece916ffb70785168627a7f2` |
+| `check.mjs` | `aa93095e749a08f7f2ab7ed9932ceef7a1a60e64960ce2eb3b276e565101542b` |
+| v1 PDF | `427aaa81fe712e5491ad0b8c0a9e5ba85a69fc6091fc86add561c86380ed72e5` |
+| v2 PDF and decoded attachment | `59f096d09705d6acdfd6c88077add7613cc08a0e9b0cfe3d7f24658aecdf52b6` |
+| Canonical and downloaded .eml | `7d324852127635dc39c196301aa639ebde695511d65be5ad602151b98ea25387` |
+
+## Diff review and integration
+
+Reviewed against approved feature base `7e8e9a91be6faf44eeb8f07bc2708a75d01def6c` and the published M4 checkpoint. The feature delta consists of the previously verified API, SQLite services, workflow UI and tests, plus the workflow documentation and synthetic demo. Beyond the published checkpoint, the application has no content changes. `communication.py` has a pre-existing worktree status entry with zero content diff. The unpublished test delta is the four-line A35 persisted-status assertion. New review candidates are the evaluation and architecture documents, this handover and the two demo scripts, alongside the existing plan, workflow and progress updates.
+
+No SQLite, PDF, .eml, browser profile, build output or dependency artifacts appeared in the candidate diff. Review of changed text and fixture contents found no confidential business inputs, and a targeted scan found no common credential signatures. The personal `docs/discrepancy_resolution/agent_on_duty_instructions.md` is untracked and excluded from the intended change. The index is empty of staged changes.
+
+A38 remains **IN_PROGRESS**. The final candidate checkpoint, integration base and PR readiness review are pending. Coordinate with Area 5 and Navya's OCR integration, then validate the agreed main baseline and the integrated post-approval demo. On that exact candidate, recheck the diff, targeted workflow and full backend regression, frontend and connected demo, and benchmark isolation. The team's fair Path A/Path B comparison is a separate integrated run on its agreed frozen baseline with matched inputs, model and settings. PR creation and Git operations require separate authorization.
+
+Known limits include self-declared identities, workstation-only duplicate matching, mutable source files and a fixed recipient per report version. Ledger entries are local. Dispatch is a human attestation. Delivery, real payment, live extraction, live Ollama and integrated RAG/OKF compatibility were outside this demo. Correction processing (A27–A33) and workflow KPI measurement (A36) are deferred. See the [architecture](agent_on_duty_architecture.md), [workflow rules](agent_on_duty_business_workflow.md), [plan](agent_on_duty_plan.md) and [progress log](agent_on_duty_progress.md).
+
+## Draft PR description
+
+**Title** — Add a human-supervised local post-verification workflow
+
+**Summary** — Add manager decision actions, an audit-backed local payment ledger, and controlled workstation status and history. Rejection generates a discrepancy PDF. Supplier communication requires exact-version report approval, confirmed recipient, local draft export and separate human dispatch attestation. Use the included synthetic demo to exercise authorization and rejection through dispatch without running verification models.
+
+**Validation** — A35 recorded 192 passing backend tests, EV01–EV12 passes and six passing Chrome checkpoints. A38 ran the durable isolated demo against a fresh static build. Add final candidate and integrated validation results once the team agrees the integration baseline.
+
+**Scope** — Workstation workflow only. Benchmark workflow-write isolation is covered by synthetic tests. Integrated RAG/OKF evaluation, corrected invoice processing, payment execution and email delivery are outside this evidence.

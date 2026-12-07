@@ -2,15 +2,21 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 import { BarChart3, CheckSquare, ChevronsLeft, ChevronsRight, Cpu, FileSignature, FlaskConical, PlayCircle, ScanSearch, WifiOff } from "lucide-react";
 import { Source, useApi } from "@/lib/api";
 import { useSource } from "./source";
 
+type Role = "" | "manager" | "procurement";
+const WorkflowRole = createContext<Role>("");
+export function useWorkflowRole() {
+  return useContext(WorkflowRole);
+}
+
 const NAV = [
   { href: "/", label: "Overview", icon: BarChart3 },
   { href: "/verify", label: "Verify", icon: PlayCircle },
-  { href: "/verifications", label: "Evidence", icon: ScanSearch },
+  { href: "/verifications", label: "Workflows & evidence", icon: ScanSearch },
   { href: "/approvals", label: "Approvals", icon: CheckSquare },
   { href: "/contracts", label: "Contracts", icon: FileSignature },
   { href: "/benchmark", label: "Benchmark", icon: FlaskConical },
@@ -18,6 +24,7 @@ const NAV = [
 
 export function Shell({ children }: { children: React.ReactNode }) {
   const path = usePathname();
+  const [role, setRole] = useState<Role>("");
   const [open, setOpen] = useState(true);
   const { source, setSource } = useSource();
   const { data: sources, error } = useApi<Source[]>("/api/sources", 15000);
@@ -76,6 +83,15 @@ export function Shell({ children }: { children: React.ReactNode }) {
                 <WifiOff size={13} /> API offline — start uvicorn
               </span>
             ) : null}
+            <label className="flex items-center gap-2 text-xs font-medium text-ink-2">
+              Simulated role
+              <select value={role} onChange={(e) => setRole(e.target.value as Role)}
+                className="rounded-full bg-tile px-3 py-2 font-semibold">
+                <option value="">Select role</option>
+                <option value="procurement">Procurement</option>
+                <option value="manager">Manager</option>
+              </select>
+            </label>
             <label className="flex items-center gap-2 rounded-full bg-tile py-1 pr-1 pl-3.5 text-xs font-medium text-ink-2 shadow-[0_0_0_1px_rgba(14,15,12,0.06)]">
               Data source
               <select
@@ -96,7 +112,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           </div>
         </header>
         <main className="min-w-0 flex-1 px-8 pt-2 pb-10">
-          <div className="mx-auto max-w-[1400px]">{children}</div>
+          <div className="mx-auto max-w-[1400px]"><WorkflowRole.Provider value={role}>{children}</WorkflowRole.Provider></div>
         </main>
       </div>
     </div>

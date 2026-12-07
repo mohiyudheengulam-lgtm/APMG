@@ -12,7 +12,7 @@ import { Findings, StepList, SubmittedValues, pdfUrl } from "@/components/eviden
 import { DecisionForm } from "@/components/decision";
 
 type Detail = {
-  row: { id: string; package_id: string; path: string; created_at: string; review_state: string };
+  row: { id: string; package_id: string; path: string; created_at: string; review_state: string; decision: string | null; reviewer: string | null; override_reason: string | null };
   audit: Audit;
   expected: string | null;
 };
@@ -38,6 +38,13 @@ function VerificationDetail() {
   if (error) return <ErrorNote error={error} />;
   if (!data) return <Spinner label="Loading…" />;
   const { audit: a, row } = data;
+  if (!Array.isArray(a.steps)) return (
+    <Card title={row.package_id}>
+      <p className="mb-3 text-sm text-warn">The audit trace needs repair. Stored decision and action records are available below.</p>
+      {row.decision && <p>{row.decision} by {row.reviewer}</p>}
+      <DecisionForm id={row.id} source={source} onDone={reload} />
+    </Card>
+  );
   const pkg = a.package_id;
   const viewer = doc ?? (a.findings?.[0]?.evidence?.at(-1) ? { name: a.findings[0].evidence.at(-1)!.document, page: a.findings[0].evidence.at(-1)!.page } : null);
   const docs = Array.from(new Set([...Object.values(a.submitted_values ?? {}).map((d) => d.document), ...a.cited_clauses.map((c) => c.document)])).filter(
@@ -55,7 +62,7 @@ function VerificationDetail() {
         right={
           <div className="flex items-center gap-2">
             <PathBadge path={a.retrieval_path} />
-            <ReviewPill state={a.review_state} decision={a.manager_decision?.decision ?? null} />
+            <ReviewPill state={row.review_state} decision={row.decision} />
           </div>
         }
       />
@@ -89,14 +96,11 @@ function VerificationDetail() {
           <Card title="Agent recommendation" right={<FlagChips recommendation={a.recommendation} />}>
             <Findings findings={a.findings} onOpen={(name, page) => setDoc({ name, page })} />
             <div className="mt-4">
-              {a.manager_decision ? (
-                <div className="rounded-xl border border-line bg-surface p-3 text-sm">
-                  <b>{a.manager_decision.decision}</b> by {a.manager_decision.reviewer} · {when(a.manager_decision.timestamp)}
-                  {a.manager_decision.override_reason && <div className="text-ink-2">“{a.manager_decision.override_reason}”</div>}
-                </div>
-              ) : (
-                <DecisionForm id={a.verification_id} source={source} onDone={reload} />
+              {row.decision && a.manager_decision?.decision !== row.decision && (
+                <p className="mb-2 text-sm text-warn">SQLite has recorded the decision. The audit file needs reconciliation.</p>
               )}
+              {source !== "app" && row.decision && <p>{row.decision} by {row.reviewer} · {row.override_reason}</p>}
+              <DecisionForm id={row.id} source={source} onDone={reload} />
             </div>
           </Card>
 
