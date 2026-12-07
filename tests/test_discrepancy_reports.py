@@ -192,7 +192,7 @@ def test_report_recovers_published_file_after_database_rollback(db, monkeypatch,
     before = pdf.stat().st_mtime_ns, pdf.read_bytes()
     assert retry(db, action)["status"] == "DONE"
     assert (pdf.stat().st_mtime_ns, pdf.read_bytes()) == before
-    assert len(rows(db, "workflow_events")) == 2
+    assert sum(e["event_type"] == "ACTION_OUTCOME" for e in rows(db, "workflow_events")) == 2
 
 
 @pytest.mark.parametrize("change", ["conflicting-pending", "corrupt-done", "missing-done"])
@@ -242,7 +242,8 @@ def test_concurrent_manager_retries_publish_one_version(db, monkeypatch):
         first = pool.submit(retry, db, action)
         second = pool.submit(retry, db, action)
         assert first.result(timeout=30) == second.result(timeout=30)
-    assert len(rows(db, "report_versions")) == len(rows(db, "workflow_events")) == 1
+    assert len(rows(db, "report_versions")) == 1
+    assert sum(e["event_type"] == "ACTION_OUTCOME" for e in rows(db, "workflow_events")) == 1
     assert len(list((db.parent / "reports").iterdir())) == 1
     assert draft_action(db)["status"] == "DONE"
 

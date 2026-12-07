@@ -23,6 +23,14 @@ def _save_verification(db_path):
     return store.RecommendationWriter(db_path, db_path.parent / "audit").save(run)
 
 
+def _legacy_signoff(db_path, verification_id, decision, reason=None):
+    """Seed a historical decision without modern action intents for storage-level checks."""
+    with closing(sqlite3.connect(db_path)) as con, con:
+        con.execute("INSERT INTO decisions VALUES (?, ?, 'Reviewer', 'then', ?)",
+                    (verification_id, decision, reason))
+        con.execute("UPDATE verifications SET review_state = 'REVIEWED' WHERE id = ?", (verification_id,))
+
+
 def _insert_action(con, verification_id, action_type, status="PENDING"):
     con.execute(
         "INSERT INTO actions (id, verification_id, action_type, status, created_at, updated_at) "
@@ -56,7 +64,9 @@ def test_legacy_migration_preserves_rows_and_foreign_key_mode(db_path):
         legacy.execute("UPDATE verifications SET review_state = 'REVIEWED' WHERE id = 'historical'")
         assert legacy.execute("PRAGMA foreign_keys").fetchone()[0] == 0
         legacy.execute("INSERT INTO decisions VALUES ('orphan', 'REJECTED', 'Reviewer', 'then', NULL)")
-        before = {table: legacy.execute(f"SELECT * FROM {table} ORDER BY 1").fetchall()
+        columns = {table: ", ".join(field[1] for field in legacy.execute(f"PRAGMA table_info({table})"))
+                   for table in ("verifications", "decisions")}
+        before = {table: legacy.execute(f"SELECT {columns[table]} FROM {table} ORDER BY 1").fetchall()
                   for table in ("verifications", "decisions")}
         assert not _actions_table_exists(legacy)
 
@@ -70,7 +80,7 @@ def test_legacy_migration_preserves_rows_and_foreign_key_mode(db_path):
         with closing(store.connect(db_path)) as con:
             assert con.execute("PRAGMA foreign_keys").fetchone()[0] == 0
             for table, rows in before.items():
-                assert [tuple(row) for row in con.execute(f"SELECT * FROM {table} ORDER BY 1")] == rows
+                assert [tuple(row) for row in con.execute(f"SELECT {columns[table]} FROM {table} ORDER BY 1")] == rows
             assert [row["id"] for row in store.list_actions(con, "historical")] == [action_id]
 
 
@@ -82,7 +92,7 @@ def test_legacy_migration_preserves_rows_and_foreign_key_mode(db_path):
 def test_actions_follow_human_decision_and_survive_reopen(db_path, decision, types):
     verification_id = _save_verification(db_path)
     reason = "Synthetic override" if decision == Decision.OVERRIDDEN else None
-    store.approve(db_path, verification_id, decision, "Reviewer", reason)
+    _legacy_signoff(db_path, verification_id, decision, reason)
 
     with closing(store.connect(db_path)) as con, con:
         assert store.list_actions(con, verification_id) == []
@@ -110,7 +120,7 @@ def test_action_requires_existing_decision(db_path):
 
 def test_constraints_reject_invalid_actions_and_duplicates(db_path):
     verification_id = _save_verification(db_path)
-    store.approve(db_path, verification_id, Decision.APPROVED, "Reviewer")
+    _legacy_signoff(db_path, verification_id, Decision.APPROVED)
     with closing(store.connect(db_path)) as con, con:
         for action_type in ("BLOCK_PAYMENT", "UNKNOWN"):
             with pytest.raises(sqlite3.IntegrityError, match="incompatible"):
@@ -129,7 +139,7 @@ def test_constraints_reject_invalid_actions_and_duplicates(db_path):
 
 def test_raw_sql_cannot_break_the_decision_link(db_path):
     verification_id = _save_verification(db_path)
-    store.approve(db_path, verification_id, Decision.APPROVED, "Reviewer")
+    _legacy_signoff(db_path, verification_id, Decision.APPROVED)
     with closing(store.connect(db_path)) as con, con:
         store.create_action(con, verification_id, "AUTHORIZE_PAYMENT")
 
@@ -150,7 +160,7 @@ def test_raw_sql_cannot_break_the_decision_link(db_path):
 
 def test_outcome_persistence(db_path):
     verification_id = _save_verification(db_path)
-    store.approve(db_path, verification_id, Decision.REJECTED, "Reviewer")
+    _legacy_signoff(db_path, verification_id, Decision.REJECTED)
     with closing(store.connect(db_path)) as con, con:
         action_id = store.create_action(con, verification_id, "DRAFT_DISCREPANCY_REPORT")
         store.record_action_outcome(con, action_id, "FAILED", error="Synthetic failure")

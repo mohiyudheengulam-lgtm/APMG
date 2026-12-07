@@ -1,13 +1,12 @@
 """Verify that the workstation preview serves only the exact reviewable report."""
 
 import hashlib
-from contextlib import closing
 
 import pytest
 
-from agent_on_duty.audit import reports, store
+from agent_on_duty.audit import reports
 from test_post_decision_actions import rows, save
-from test_report_approval import approval_events, draft, target
+from test_report_approval import revised_draft, approval_events, draft, target
 from test_workflow_api import MANAGER, http
 
 
@@ -64,18 +63,10 @@ def test_newer_version_invalidates_an_older_preview_and_keeps_approval_history(h
     first_approval = client.post(base + "/approval", json=MANAGER | target(original))
     assert first_approval.status_code == 200
 
-    # Seed a newer immutable version in the fixture, independent of any revision API.
     initial, = rows(db, "report_versions")
-    report_id, output_ref, path = reports._coordinates(db, initial["action_id"], version=2)
-    pdf = reports.render_pdf(report_id, 2, ())
-    path.write_bytes(pdf)
-    with closing(store.connect(db)) as con, con:
-        con.execute(
-            """INSERT INTO report_versions
-               SELECT report_id, 2, action_id, verification_id, ?, ?, decision, decision_reviewer,
-                      decision_role, decision_timestamp FROM report_versions WHERE version = 1""",
-            (output_ref, hashlib.sha256(pdf).hexdigest()),
-        )
+    revised_draft(db, vid, original)
+    latest = next(row for row in rows(db, "report_versions") if row["version"] == 2)
+    pdf = (db.parent / latest["output_ref"]).read_bytes()
 
     assert client.get(base + "/preview", params=target(original)).json()["detail"] == reports.REPORT_CHANGED
     assert client.post(base + "/approval", json=MANAGER | target(original)).status_code == 409

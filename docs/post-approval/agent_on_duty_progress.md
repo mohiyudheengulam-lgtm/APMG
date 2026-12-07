@@ -1,6 +1,6 @@
 # Agent on Duty --- Progress and evidence log
 
-**Updated:** 2026-12-07. **Next action:** A21 awaits Sara’s confirmation.
+**Updated:** 2026-12-07. **Current checkpoint:** M4 verified.
 
 ## Status summary
 
@@ -9,7 +9,7 @@
 | M1 | VERIFIED — design decisions recorded and pinned baseline passed. |
 | M2 | VERIFIED — A07–A13 complete |
 | M3 | VERIFIED — approved report export and manual dispatch attestation tested end to end |
-| M4 | OPEN |
+| M4 | VERIFIED — persistent status and append-only history verified end to end |
 | M5 | DEFERRED |
 | M6 | OPEN — A36 deferred |
 
@@ -85,10 +85,16 @@ Individual implementation, testing, documentation and handover deadline: **15 De
 | A18 | VERIFIED — confirmed recipient, exact approved PDF export and recovery tested |
 | A19 | VERIFIED — manual dispatch attestation, audit atomicity and revision closure tested |
 | A20 | VERIFIED — connected report lifecycle and regression passed |
-| A21–A26, A34–A35, A37–A38 | OPEN |
+| A21 | VERIFIED — compatible status migration and legacy evidence preservation |
+| A22 | VERIFIED — guarded transitions and durable operation integration |
+| A23 | VERIFIED — append-only transition history, retry and concurrency checks |
+| A24 | VERIFIED — workstation workflow list, detail and history API |
+| A25 | VERIFIED — filterable verification views, role controls and browser checks |
+| A26 | VERIFIED — full backend regression and connected browser lifecycle passed |
+| A34–A35, A37–A38 | OPEN |
 | A27–A33, A36 | DEFERRED |
 
-A21, verification workflow status persistence, is next pending Sara’s confirmation. Navya’s OCR merge gates review of the extraction series. Both Area 5 and Navya’s merges gate the integrated benchmark baseline and coordination of any future rebase. Recipient replacement, resending, dispute closure and authorization replacement await separate policy decisions.
+A21–A26 are verified. Navya’s OCR merge gates review of the extraction series. Both Area 5 and Navya’s merges gate the integrated benchmark baseline and coordination of any future rebase. Recipient replacement, resending, dispute closure and authorization replacement await separate policy decisions.
 
 The dated entries below preserve prior decisions, proposals and verification evidence. The December 6 entry establishes the active scope.
 
@@ -531,3 +537,61 @@ Workstation identities remain self-declared. Live Ollama and integrated benchmar
 Chrome verified rejection through version 1 approval, evidenced revision through fresh version 2 approval, download of the local version 2 email draft with its recorded hash before dispatch, and a separate simulated dispatch attestation that persisted after reload and closed revisions. This satisfies the M3 exit criteria of approved report export and recorded manual dispatch.
 
 The evaluation used synthetic records and local PDF and email artifacts. No external email was sent. The record represents a human attestation of sending and establishes no delivery status. Reviewer identities remain self-declared. Factual edits use pinned citation coordinates and rely on the editor to check original evidence. The first confirmed recipient stays fixed per report version. Recipient replacement and resending remain unresolved outside A20. Live Ollama and integrated benchmark runs remain unverified. A21 is open pending Sara’s confirmation.
+
+## 2026-12-07 — M4 batch 1, A21–A23
+
+**Starting point.** Branch `feature/sara/post-approval-actions`, HEAD `e264d85b96f75d0fc24ec65a8df6bdc1370ae354`. Read the three post-approval documents and the local working instructions. Reused the M1–M3 evidence and inspected the affected SQLite and service entry points.
+
+- **A21.** The workstation schema adds a nullable status to existing verification rows. An eligible undecided verification starts at `PENDING_MANAGER_REVIEW`. The migration uses durable evidence for existing signed workstation decisions and leaves historical decisions without a workstation sign-off unset. It preserves the original rows, audit files and event keys and creates no historical actions or transition events. Benchmark databases keep their existing schema.
+- **A22.** Decision, ledger, draft, report approval, revision and dispatch operations now enforce the Section 5 transitions inside their existing write transactions. If the block succeeds after the draft, its transaction advances the workflow. Publishing a requested revision returns the new version to approval after both original rejection actions have succeeded. Failures leave the committed decision in place and the action failed or available for retry. Export and exact dispatch replays produce no transition.
+- **A23.** Transition events use the existing append-only `workflow_events` table. They store both statuses, actor, role, UTC timestamp, reason and operation reference. SQLite checks the current state and durable operation before updating status from the event. The existing per-action event slot is independent of the action attempt count. Older events retain their original data with the new metadata unset.
+
+**Limitations.** The previous report approval path could record approval while the payment block was still outstanding. Migration preserves such approvals. If the block is still outstanding at upgrade, workflow status remains at draft pending. For a report with no open revision, a later block completion moves it to report review. The manager can publish and approve a revision to enable dispatch. The project specifies no retroactive sign-off transition. Tests use synthetic SQLite data and local artifacts. Live Ollama, integrated benchmarks and external delivery were outside this verification.
+
+**Environment and commands.** Windows 11 build 26300, existing project Python 3.12.10, SQLite 3.49.1 and pytest 9.2.0. Used `Get-Content`, `rg`, `git branch --show-current`, `git rev-parse HEAD`, `git --no-optional-locks status --short --branch`, `git --no-optional-locks diff --check` and `Get-FileHash -Algorithm SHA256` for preflight, scoped inspection and worktree checks. The default shell stopped during sandbox setup. The approved shell fallback ran workspace commands and the existing virtual environment.
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Initial lifecycle | `.\.venv\Scripts\python.exe -B -m pytest -p no:cacheprovider -xq tests/test_report_lifecycle.py` | 1 failed in 81.06 s. The fixture expected a report lifecycle to leave every verification column identical. It now checks evidence separately from status. |
+| Initial affected suites | `.\.venv\Scripts\python.exe -B -m pytest -p no:cacheprovider -q tests/test_action_persistence.py tests/test_post_decision_actions.py tests/test_workflow_api.py tests/test_discrepancy_reports.py tests/test_report_approval.py tests/test_report_preview.py tests/test_report_revisions.py tests/test_report_communication.py tests/test_report_lifecycle.py tests/test_hitl.py` | 132 passed, 4 failed in 114.39 s. Updated fixtures to use controlled revision publication and check the intended status change. |
+| First affected run with A21–A23 cases | Final affected-suite command below | 145 passed, 1 failed in 118.79 s. Concurrent migration hit a SQLite lock during schema setup. Initialization now acquires the write lock before reading or changing the legacy schema. |
+| Final affected suites | `.\.venv\Scripts\python.exe -B -m pytest -p no:cacheprovider -q tests/test_workflow_status.py tests/test_action_persistence.py tests/test_post_decision_actions.py tests/test_workflow_api.py tests/test_discrepancy_reports.py tests/test_report_approval.py tests/test_report_preview.py tests/test_report_revisions.py tests/test_report_communication.py tests/test_report_lifecycle.py tests/test_hitl.py` | 146 passed in 161.08 s. Exit 0. |
+| Full backend regression | `.\.venv\Scripts\python.exe -B -m pytest -p no:cacheprovider -q` | 190 passed in 179.49 s. Exit 0. |
+
+Both final runs reported the existing Starlette TestClient deprecation warning about httpx. The targeted checks covered migration, all documented status edges, role and state guards, failed and interrupted actions, retries, concurrent decisions and dispatch replay, atomic event and status rollbacks, and benchmark isolation including a benchmark tagged `app`. The branch, HEAD, personal instructions and existing `.git/packed-refs.lock` were preserved. A21, A22 and A23 are VERIFIED. M4 remains OPEN with A24–A26 outside this batch.
+
+## 2026-12-07 — M4 batch 2, A24–A25
+
+Started from branch `feature/sara/post-approval-actions` at `e264d85b96f75d0fc24ec65a8df6bdc1370ae354` with the verified A21–A23 worktree changes. Reused the A21–A23 migration, transition rules and test evidence. Added read-only workstation routes at `GET /api/workflows`, `GET /api/workflows/{vid}` and `GET /api/workflows/{vid}/history`. The list accepts a persisted status or `unset`. The detail includes action outcomes and current report, export and dispatch metadata. History returns stored events in append order and uses the same safe error messages as the action view. Existing artifact and mutation routes retain their guards.
+
+The verification list shows workstation status, a status filter and failed actions. The existing detail panel shows role-aware next actions and expandable history. It refreshes stored status and history after decisions, report operations and uncertain responses. The interface preserves the distinction between local authorization and payment and between export and confirmed dispatch.
+
+- Focused backend command `.\.venv\Scripts\python.exe -B -m pytest -p no:cacheprovider -q tests/test_workflow_api.py tests/test_report_lifecycle.py tests/test_report_preview.py tests/test_report_communication.py` passed 42 tests in 86.40 s. It reported the existing Starlette TestClient warning.
+- Frontend commands `npm.cmd run lint` and `.\node_modules\.bin\tsc.cmd --noEmit --incremental false` exited 0 in a temporary source copy with matching lockfile dependencies. Turbopack rejected the dependency junction. With `AOD_EXPORT=1`, `npm.cmd run build -- --webpack` exited 0 and generated the static site.
+- The first Chrome attempt passed the status filter and failed on a reused fixture with misencoded button text. Correcting the fixture yielded six passing checkpoints against the static build. A final run also simulates a lost decision response after the decision commits. No shared persistence changes were made. Full regression remains assigned to A26.
+
+- The final frontend run repeated lint, TypeScript and the static webpack build successfully. The temporary Chrome runner was invoked with `node "$fixture/browser-final/run.mjs" "$fixture/browser-final" "$repo" "$fixture/web"` using Node 26.13.1. All six checkpoints passed. They covered failure visibility and the unset filter, manager rejection and approval, procurement revision preparation, local export and guarded download, persisted status and history after a lost dispatch response, and recorded dispatch after page reload. The same run verified recovery after a lost decision response. Browser actions used synthetic data and a local workstation server.
+- `git --no-optional-locks diff --check` passed. A24 and A25 are VERIFIED. M4 remains OPEN for A26.
+
+## 2026-12-07 — A26 and M4 exit verification
+
+Ran against `feature/sara/post-approval-actions` at `e264d85b96f75d0fc24ec65a8df6bdc1370ae354` with the A21–A25 worktree changes. Read the updated project documents and reused the prior M3 lifecycle and A21–A25 evidence. This batch extends existing integration tests in three files.
+
+| Criterion | Reused evidence and A26 additions |
+| --- | --- |
+| Persistent status and history | `test_authorization_and_override_status_follow_durable_operations` checks durable authorization and override edges. `test_api_block_and_hold` now reads the saved override and its events over HTTP. The existing `test_workstation_rejection_to_manual_dispatch` now checks all seven rejected-workflow edges through the history API and checks the final dispatch metadata. Its independent SQLite reopen still verifies the original and revised report versions, hashes, approvals and dispatch. |
+| Failed actions, retries and recovery | `test_status_update_failure_rolls_back_authorization_and_leaves_retryable_action` and the M2 and M3 failure and concurrent retry tests cover rollback and replay. The existing missing-confirmation and projection-failure API tests now check status and history before and after a successful retry, including event deduplication. |
+| Invalid roles, transitions and stale requests | Existing action, approval, revision and communication tests cover roles and stale version/hash requests. `test_database_rejects_arbitrary_status_forged_transition_and_replacement` covers an arbitrary status update and a forged transition. The connected lifecycle also checks stale preview and approval attempts against the superseded report. |
+| Export | The connected lifecycle checks that export leaves the workflow awaiting dispatch and that the export event carries no new status. The exported email contains the exact approved PDF. |
+| Legacy records and outstanding block | The migration fixture now exposes a historical decision with unset status over HTTP and exercises a pre-M4 current report approved while its payment block was still pending. Both before and after block recovery, the old sign-off leaves communication ineligible. A published revision with fresh approval restores eligibility. The test checks that migration preserves prior events without creating historical transitions. |
+| Correction, reopening and authorization replacement | The connected lifecycle confirms that the terminal workflow exposes no correction, reopening or authorization replacement routes. It rejects a second decision and post-dispatch revision and checks that the saved record and history stay intact. The authorization test also rejects replacement payment details after resolution and checks the original amount and history. |
+| Benchmark write isolation | Reused the workstation scope checks and the schema-isolation test for a benchmark tagged `app`. The benchmark API guard test now compares the database bytes before and after rejected workflow requests. |
+
+Environment uses the existing Windows project Python environment and local synthetic fixture. Verified that the frontend source hashes match the final A25 static build and reused its lint, TypeScript and build evidence. The connected Chrome runner uses a fresh temporary copy of the A25 fixture and checks the filter and failure display, rejection, approval, revision, export, and dispatch, including recovery after lost decision and dispatch responses. This verifies a synthetic attestation. Delivery and the team's integrated benchmark are outside this run.
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Full backend regression | `.\.venv\Scripts\python.exe -B -m pytest -p no:cacheprovider -q` | 192 passed in 178.29 s. Exit 0. One existing Starlette TestClient deprecation warning about httpx. |
+| Connected Chrome lifecycle | `node "$smoke/run.mjs" "$smoke" "$repo" "$fixture/web"` | Six checkpoints passed. Exit 0. |
+
+A26 and M4 are VERIFIED. The full backend regression and connected browser check verified persisted status and append-only history across the in-scope workflow. No application or frontend source changes were required for A26.

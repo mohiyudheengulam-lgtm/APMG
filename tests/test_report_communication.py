@@ -116,7 +116,10 @@ def test_email_attachment_and_dispatch_are_separate_api_operations(http):
     assert client.post(url + "/download", json=artifact | BUYER).status_code == 409
     assert client.post(url + "/export", json=payload | BUYER).status_code == 409
     assert client.post(base + "/revision/request", json=target(report) | MANAGER | {"reason": "Synthetic"}).status_code == 409
-    assert all(rows(db, name) == data for name, data in before.items())
+    assert rows(db, "verifications") == [
+        before["verifications"][0] | {"workflow_status": "AWAITING_CORRECTED_INVOICE"}
+    ]
+    assert all(rows(db, name) == before[name] for name in ("decisions", "actions", "payment_ledger"))
 
 
 @pytest.mark.parametrize("recipient", [
@@ -179,10 +182,11 @@ def test_report_approval_without_recorded_payment_block_is_ineligible(db):
     store.approve(db, vid, Decision.REJECTED, "Synthetic manager", workflow_role="manager")
     draft = next(row for row in rows(db, "actions") if row["action_type"] == reports.ACTION_TYPE)
     actions.retry_action(db, vid, draft["id"], **MANAGER)
-    report = approve_draft(db, vid, reports.current_report(db, vid))
-    assert report["approval"] and not report["communication_eligible"]
-    with pytest.raises(reports.ReportError, match="recorded payment block"):
-        confirm(db, vid, report)
+    report = reports.current_report(db, vid)
+    assert report["approval"] is None and not report["communication_eligible"]
+    with pytest.raises(reports.ReportError, match="REPORT_DRAFT_PENDING"):
+        approve_draft(db, vid, report)
+    assert not rows(db, "report_approvals")
 
 
 @pytest.mark.parametrize("damage", ["pdf", "email", "missing-email"])
@@ -300,6 +304,7 @@ def test_legacy_manager_event_table_migrates_with_rows_triggers_and_keys(db, mon
         with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
             con.execute(
                 """INSERT INTO workflow_events
+                   (verification_id, action_id, event_type, attempt, actor, role, created_at, outcome, error, output_ref)
                    SELECT verification_id, action_id, 'ACTION_OUTCOME', 99, 'Buyer', 'procurement',
                           created_at, 'DONE', NULL, output_ref FROM workflow_events LIMIT 1"""
             )

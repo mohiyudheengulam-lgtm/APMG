@@ -30,7 +30,7 @@ import tempfile
 from agent_on_duty import contracts, pipeline
 from agent_on_duty.extraction.check import check_package
 from agent_on_duty.extraction.extract import extract_package
-from agent_on_duty.audit import actions, communication, reports, revisions, store
+from agent_on_duty.audit import actions, communication, reports, revisions, store, workflow as workflow_state
 from agent_on_duty.audit.store import RecommendationWriter, list_verifications
 from agent_on_duty.schemas import Decision
 
@@ -234,8 +234,9 @@ class ConfirmDispatchIn(ExportedDraftIn):
     dispatch_reference: str | None = Field(default=None, max_length=240)
 
 
-def _workflow_db(vid: str, source: str, actor: WorkflowActor | None = None) -> Path:
-    _safe(vid)
+def _workflow_db(vid: str | None, source: str, actor: WorkflowActor | None = None) -> Path:
+    if vid is not None:
+        _safe(vid)
     db = APP_DIR / "aod.sqlite"
     if source != "app" or not store.is_workstation_db(db):
         raise HTTPException(403, "Financial workflow operations require a workstation verification.")
@@ -262,11 +263,18 @@ def _workflow_errors():
         raise HTTPException(409, str(exc)) from None
 
 
-def _stored_workflow(db: Path, vid: str):
+def _safe_action_error(error):
+    if error and error not in actions.PUBLIC_ACTION_ERRORS:
+        return "The action could not be recorded. Review the local audit before retrying."
+    return error
+
+
+def _stored_workflow(db: Path, vid: str, *, detail=False):
     with closing(store.connect(db)) as con, con:
         con.execute("BEGIN")
         row = con.execute(
-            """SELECT v.run_status, v.recommendation, v.review_state, d.decision, d.reviewer,
+            """SELECT v.id, v.package_id, v.workflow_status, v.run_status, v.recommendation, v.review_state,
+                      d.decision, d.reviewer, d.timestamp AS decided_at,
                       d.override_reason, s.role,
                       EXISTS(SELECT 1 FROM payment_confirmations WHERE verification_id = v.id) AS confirmed
                FROM verifications v LEFT JOIN decisions d ON d.verification_id = v.id
@@ -280,10 +288,7 @@ def _stored_workflow(db: Path, vid: str):
         outcomes = []
         eligible = row["run_status"] == "finished" and bool(row["recommendation"])
         for action in store.list_actions(con, vid):
-            # Stored SQLite errors may contain internal details. Expose business validation messages only.
-            error = action["error"]
-            if error and error not in actions.PUBLIC_ACTION_ERRORS:
-                error = "The action could not be recorded. Review the local audit before retrying."
+            error = _safe_action_error(action["error"])
             if action["action_type"] == reports.ACTION_TYPE and action["status"] == "DONE":
                 try:
                     reports.require_valid_draft(con, db, action)
@@ -294,12 +299,62 @@ def _stored_workflow(db: Path, vid: str):
             outcomes.append({"id": action["id"], "type": action["action_type"], "status": action["status"],
                              "attempt_count": action["attempt_count"], "error": error, "retryable": retryable,
                              "ledger": ledger.get(action["id"])})
-        return {"decision": row["decision"], "reviewer": row["reviewer"], "reason": row["override_reason"],
-                "decision_eligible": eligible and row["review_state"] == "PENDING_REVIEW" and not row["decision"],
+        result = {"decision": row["decision"], "reviewer": row["reviewer"], "reason": row["override_reason"],
+                "decision_eligible": eligible and row["workflow_status"] == workflow_state.PENDING and not row["decision"],
                 "flagged": bool(row["recommendation"] and row["recommendation"] != "NO_DISCREPANCY"),
                 "needs_confirmation": not row["confirmed"] and any(
                     a["retryable"] and a["type"] == "AUTHORIZE_PAYMENT" for a in outcomes),
                 "actions": outcomes}
+
+        if detail:
+            result.update(id=row["id"], package_id=row["package_id"], status=row["workflow_status"],
+                          decision_role=row["role"], decided_at=row["decided_at"], report=None)
+            current = con.execute(
+                "SELECT * FROM current_report_versions WHERE verification_id = ?", (vid,),
+            ).fetchone()
+            if current is not None:
+                result["report"] = reports._review_record(con, current) | communication._state(con, current)
+        return result
+
+
+@app.get("/api/workflows")
+def workflows(source: str = "app", status: str | None = None):
+    db = APP_DIR / "aod.sqlite"
+    if source == "app" and store.is_workstation_db(db) and not db.is_file():
+        return []
+    db = _workflow_db(None, source)
+    if status is not None and status not in (*workflow_state.STATUSES, "unset"):
+        raise HTTPException(422, "Unknown workflow status.")
+    with _workflow_errors(), closing(store.connect(db)) as con:
+        return [dict(row) for row in con.execute(
+            """SELECT v.id, v.package_id, v.created_at, v.workflow_status AS status, d.decision,
+                      EXISTS (SELECT 1 FROM actions a WHERE a.verification_id = v.id AND a.status = 'FAILED')
+                          AS has_failure
+               FROM verifications v LEFT JOIN decisions d ON d.verification_id = v.id
+               WHERE ? IS NULL OR v.workflow_status IS ?
+               ORDER BY v.created_at DESC, v.id""", (status, None if status == "unset" else status),
+        )]
+
+
+@app.get("/api/workflows/{vid}")
+def workflow_detail(vid: str, source: str = "app"):
+    db = _workflow_db(vid, source)
+    with _workflow_errors():
+        return _stored_workflow(db, vid, detail=True)
+
+
+@app.get("/api/workflows/{vid}/history")
+def workflow_history(vid: str, source: str = "app"):
+    db = _workflow_db(vid, source)
+    with _workflow_errors(), closing(store.connect(db)) as con, con:
+        con.execute("BEGIN")
+        if con.execute("SELECT 1 FROM verifications WHERE id = ?", (vid,)).fetchone() is None:
+            raise KeyError(vid)
+        return [dict(row) | {"error": _safe_action_error(row["error"])} for row in con.execute(
+            """SELECT action_id, attempt, event_type, actor, role, created_at, outcome, error,
+                      previous_status, new_status, reason, operation_ref
+               FROM workflow_events WHERE verification_id = ? ORDER BY rowid""", (vid,),
+        )]
 
 
 @app.get("/api/verifications/{vid}/actions")

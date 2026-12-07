@@ -41,7 +41,10 @@ def test_workstation_rejection_to_manual_dispatch(http):
     outcomes = {action["type"]: action for action in rejected["actions"]}
     assert outcomes["BLOCK_PAYMENT"]["ledger"]["outcome"] == "PAYMENT_BLOCKED"
     assert outcomes["DRAFT_DISCREPANCY_REPORT"]["status"] == "DONE"
-    financial_snapshot = {name: rows(db, name) for name in ("decisions", "actions", "payment_ledger", "verifications")}
+
+    financial_snapshot = {name: rows(db, name) for name in ("decisions", "actions", "payment_ledger")}
+    verification, = rows(db, "verifications")
+    assert verification.pop("workflow_status") == "REPORT_AWAITING_APPROVAL"
 
     first = _json_ok(client.get(report))
     assert first["version"] == 1 and first["approval"] is None
@@ -112,13 +115,32 @@ def test_workstation_rejection_to_manual_dispatch(http):
     pdf_attachment, = email.iter_attachments()
     assert str(email["To"]) == RECIPIENT and email["X-Unsent"] == "1"
     assert pdf_attachment.get_payload(decode=True) == revised_pdf
+
     assert financial_snapshot == {name: rows(db, name) for name in financial_snapshot}
+    assert rows(db, "verifications")[0]["workflow_status"] == "REPORT_APPROVED_AWAITING_DISPATCH"
 
     dispatch = _json_ok(client.post(supplier + "/dispatch", json=bound_export | BUYER | {
         "confirmed": True, "dispatch_reference": "Synthetic A20 attestation",
     }))
     assert dispatch["dispatch"]["reviewer"] == BUYER["reviewer"] and not dispatch["eligible"]
     assert client.post(revision + "/request", json=revised_target | MANAGER | {"reason": "After dispatch"}).status_code == 409
+
+    workflow_url = f"/api/workflows/{vid}"
+    persisted = _json_ok(client.get(workflow_url))
+    assert persisted["status"] == "AWAITING_CORRECTED_INVOICE"
+    assert persisted["report"]["dispatch"]["dispatch_reference"] == "Synthetic A20 attestation"
+    history = _json_ok(client.get(workflow_url + "/history"))
+    assert [event["new_status"] for event in history if event["new_status"]] == [
+        "REPORT_DRAFT_PENDING", "REPORT_AWAITING_APPROVAL", "REPORT_APPROVED_AWAITING_DISPATCH",
+        "REPORT_DRAFT_PENDING", "REPORT_AWAITING_APPROVAL", "REPORT_APPROVED_AWAITING_DISPATCH",
+        "AWAITING_CORRECTED_INVOICE",
+    ]
+    assert all(event["new_status"] is None for event in history if event["event_type"] == communication.EXPORTED)
+    for operation in ("correction", "reopen", "authorization-replacement"):
+        assert client.post(workflow_url + "/" + operation, json=MANAGER).status_code == 404
+    assert client.post(base + "/decision", json=MANAGER | {"decision": "OVERRIDDEN", "override_reason": "Reopen"}).status_code == 409
+    assert _json_ok(client.get(workflow_url)) == persisted
+    assert _json_ok(client.get(workflow_url + "/history")) == history
 
     # Read the committed state through an independent read-only connection.
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as reopened:
@@ -135,11 +157,15 @@ def test_workstation_rejection_to_manual_dispatch(http):
                WHERE verification_id = ? AND event_type = ?""", (vid, communication.DISPATCHED),
         ).fetchall() == [(2, revised["sha256"], RECIPIENT, export_hash)]
         ordered_events = reopened.execute(
-            "SELECT event_type FROM workflow_events WHERE verification_id = ? AND event_type != 'ACTION_OUTCOME' "
-            "ORDER BY attempt", (vid,),
+            "SELECT event_type FROM workflow_events WHERE verification_id = ? AND event_type NOT IN ('ACTION_OUTCOME', 'DECISION_RECORDED') "
+            "ORDER BY rowid", (vid,),
         ).fetchall()
         assert [event for event, in ordered_events] == [
             "REPORT_APPROVED", "REPORT_REVISION_REQUESTED", "REPORT_REVISION_PUBLISHED", "REPORT_APPROVED",
             communication.RECIPIENT, communication.EXPORTED, communication.DISPATCHED,
         ]
     assert financial_snapshot == {name: rows(db, name) for name in financial_snapshot}
+
+    final, = rows(db, "verifications")
+    assert final.pop("workflow_status") == "AWAITING_CORRECTED_INVOICE"
+    assert final == verification

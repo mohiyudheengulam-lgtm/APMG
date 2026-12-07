@@ -8,7 +8,7 @@ from threading import Barrier
 
 import pytest
 
-from agent_on_duty.audit import actions, reports, store
+from agent_on_duty.audit import actions, reports, revisions, store
 from agent_on_duty.schemas import Decision
 from test_post_decision_actions import approve, confirm, db, rows, save
 from test_workflow_api import MANAGER, http
@@ -26,6 +26,14 @@ def target(report):
 
 def approve_draft(db, vid, report, reviewer="Approving manager", role="manager"):
     return reports.approve_report(db, vid, **target(report), reviewer=reviewer, role=role)
+
+
+def revised_draft(db, vid, report):
+    parent = (report["report_id"], report["version"], report["sha256"])
+    revisions.request_revision(db, vid, parent, **MANAGER, reason="Update the supplier-facing notes")
+    edits = revisions.RevisionEdits(notes=revisions.FieldEdit(value="Review the saved discrepancies."))
+    proposal = revisions.prepare_revision(db, vid, parent, **MANAGER, proposal_id=None, edits=edits)
+    return revisions.publish_revision(db, vid, parent, **MANAGER, proposal_id=proposal["proposal"]["id"])
 
 
 def approval_events(db):
@@ -147,19 +155,7 @@ def test_existing_approval_cannot_be_used_for_changed_pdf(db):
 def test_newer_version_requires_new_approval_and_keeps_old_history(db):
     vid, original = draft(db)
     first = approve_draft(db, vid, original)
-    old_version, = rows(db, "report_versions")
-    # Seed future-version evidence solely in this fixture. A16 exposes no revision write path.
-    report_id, output_ref, path = reports._coordinates(db, old_version["action_id"], version=2)
-    content = reports.render_pdf(report_id, 2, ())
-    path.write_bytes(content)
-    with closing(store.connect(db)) as con, con:
-        con.execute(
-            """INSERT INTO report_versions
-               SELECT report_id, 2, action_id, verification_id, ?, ?, decision, decision_reviewer,
-                      decision_role, decision_timestamp FROM report_versions WHERE version = 1""",
-            (output_ref, hashlib.sha256(content).hexdigest()),
-        )
-    current = reports.current_report(db, vid)
+    current = revised_draft(db, vid, original)
     assert current["report_id"] == original["report_id"]
     assert (current["version"], current["approval"]) == (2, None)
     with pytest.raises(reports.ReportError, match="stale or mismatched"):
@@ -217,9 +213,10 @@ def test_database_constraints_with_foreign_keys_off(db):
         ):
             with pytest.raises(sqlite3.IntegrityError):
                 con.execute("INSERT INTO report_approvals VALUES (?, ?, ?, ?, ?, ?)", values)
-        with pytest.raises(sqlite3.IntegrityError, match="matching, unaudited approval"):
+        with pytest.raises(sqlite3.IntegrityError, match="invalid workflow transition|matching, unaudited approval"):
             con.execute(
                 """INSERT INTO workflow_events
+                   (verification_id, action_id, event_type, attempt, actor, role, created_at, outcome, error, output_ref)
                    SELECT verification_id, action_id, 'REPORT_APPROVED', 2, 'Manager', 'manager', ?, 'DONE',
                           NULL, output_ref FROM report_versions""", (store._now(),),
             )
@@ -230,6 +227,7 @@ def test_database_constraints_with_foreign_keys_off(db):
             "DELETE FROM report_approvals",
             "INSERT OR REPLACE INTO report_approvals SELECT * FROM report_approvals",
             """INSERT OR REPLACE INTO workflow_events
+               (verification_id, action_id, event_type, attempt, actor, role, created_at, outcome, error, output_ref)
                SELECT verification_id, action_id, event_type, attempt + 1, actor, role, created_at,
                       outcome, error, output_ref FROM workflow_events WHERE event_type = 'REPORT_APPROVED'""",
         ):
@@ -238,16 +236,31 @@ def test_database_constraints_with_foreign_keys_off(db):
     assert len(rows(db, "report_approvals")) == len(approval_events(db)) == 1
 
 
-def test_additive_migration_preserves_a15_and_skips_benchmark(db, monkeypatch):
+def test_additive_migration_preserves_a15_and_skips_benchmark(db):
     legacy = store.WORKFLOW_SCHEMA.split("CREATE VIEW IF NOT EXISTS current_report_versions AS", 1)[0] + "COMMIT;"
-    with monkeypatch.context() as ctx:
-        ctx.setattr(store, "WORKFLOW_SCHEMA", legacy)
-        vid = save(db)
-        actions.decide_and_run(db, vid, Decision.REJECTED, "Legacy manager", role="manager")
-        before = {table: rows(db, table) for table in (
-            "decisions", "actions", "payment_ledger", "report_versions", "workflow_events",
-        )}
-    assert all(rows(db, table) == saved for table, saved in before.items())
+    vid = save(db)
+    actions.decide_and_run(db, vid, Decision.REJECTED, "Legacy manager", role="manager")
+    tables = ("verifications", "decisions", "actions", "workflow_signoffs", "payment_ledger",
+              "report_versions", "workflow_events")
+    original = db.with_suffix(".source.sqlite")
+    db.replace(original)
+    with closing(sqlite3.connect(db)) as con, con:
+        con.executescript(store.SCHEMA)
+        con.executescript(store.ACTION_SCHEMA)
+        con.executescript(legacy)
+        con.execute("DROP TRIGGER verification_starts_pending")
+        con.execute("ATTACH DATABASE ? AS source", (str(original),))
+        before = {}
+        for table in tables:
+            columns = ", ".join(row[1] for row in con.execute(f"PRAGMA table_info({table})"))
+            # Reconstruct the historical schema and its action-only events.
+            where = " WHERE event_type = 'ACTION_OUTCOME'" if table == "workflow_events" else ""
+            con.execute(f"INSERT INTO {table} ({columns}) SELECT {columns} FROM source.{table}{where}")
+            before[table] = columns, con.execute(f"SELECT {columns} FROM {table}").fetchall()
+    with closing(store.connect(db)) as con:
+        for table in tables:
+            columns, saved = before[table]
+            assert [tuple(row) for row in con.execute(f"SELECT {columns} FROM {table}")] == saved
     assert rows(db, "report_approvals") == []
     assert approve_draft(db, vid, reports.current_report(db, vid))["approval"]
     benchmark = db.parent.parent / "benchmark" / db.name

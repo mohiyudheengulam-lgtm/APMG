@@ -1,6 +1,6 @@
 # Agent on Duty — Business workflow and architecture reference
 
-**Version:** 2.0 | **Updated:** 2026-12-07 | **Status:** Local report review, revisions, supplier email draft export and manual dispatch confirmation implemented.
+**Version:** 2.1 | **Updated:** 2026-12-07 | **Status:** Local workflow status and transition history implemented through dispatch.
 
 ## 1. Scope and existing integration
 
@@ -52,7 +52,7 @@ For authorization, also check a verified supplier/invoice identity across workst
 
 ### A08–A10 service integration
 
-The workstation service takes an explicit simulated manager role and reviewer name. It records the decision and pending intents before executing supported actions from SQLite. The workstation API uses this service for financial writes. Legacy Streamlit shows review information and directs managers to the web workstation for financial controls. A rejection creates separate payment block and draft intents. The runner commits the block attempt first and records the draft attempt in a separate transaction. Override decisions produce a local hold for internal review. M4 supplies the workflow status transitions.
+The workstation service takes an explicit simulated manager role and reviewer name. It records the decision and pending intents before executing supported actions from SQLite. The workstation API uses this service for financial writes. Legacy Streamlit shows review information and directs managers to the web workstation for financial controls. A rejection creates separate payment block and draft intents. The runner commits the block attempt first and records the draft attempt in a separate transaction. Override decisions produce a local hold for internal review.
 
 Every local payment authorization requires a manager confirmation tied to that verification. The confirmation supplies the supplier identifier, invoice number, exact decimal payable amount, currency and an evidence reference. The ledger records the confirming actor, role and time separately from the original audit trace and sign-off. The store compares normalized confirmed supplier and invoice identifiers within the workstation. A match with an existing authorization fails closed, including when amount or currency conflicts. The comparison can miss supplier aliases or differently identified invoices, and can group identifiers that differ only by punctuation. A manager must review conflicts. The evidence reference is part of the demo confirmation contract and does not provide independent validation of a source document.
 
@@ -130,7 +130,7 @@ Each version has one canonical export. The writer stages the file without overwr
 
 The reviewer uses their mail application to send the draft. A named manager or procurement reviewer then explicitly attests to actual external dispatch against the confirmed recipient and recorded export. The panel collects an optional dispatch reference. The backend rechecks the approved current PDF, recipient and exact email draft hash, then saves the actor, role, time, report version and hash, recipient, export identity and reference in the same SQLite transaction as the append-only dispatch event. An exact repeated confirmation returns the recorded result. The event closes revision and communication writes for that verification. The record is a human attestation of sending. Delivery is outside its scope.
 
-The workstation migration preserves the existing workflow event rows, keys and audit protections. It allows procurement on the three supplier communication event types. M4 owns controlled workflow status transitions.
+The workstation migration preserves the existing workflow event rows, keys and audit protections. It allows procurement on the three supplier communication event types.
 
 ### A20 local lifecycle evaluation
 
@@ -145,13 +145,23 @@ The test used local artifacts and exercised the attestation control without send
 | PENDING_MANAGER_REVIEW | Recorded APPROVED decision | PAYMENT_AUTHORIZATION_PENDING |
 | PAYMENT_AUTHORIZATION_PENDING | Unique local authorization recorded | RESOLVED |
 | PENDING_MANAGER_REVIEW | Recorded REJECTED decision | REPORT_DRAFT_PENDING |
-| REPORT_DRAFT_PENDING | Block and draft actions succeed | REPORT_AWAITING_APPROVAL |
+| REPORT_DRAFT_PENDING | Block and initial draft actions succeed, or the manager publishes the requested revision with the block and initial draft already recorded | REPORT_AWAITING_APPROVAL |
 | PENDING_MANAGER_REVIEW | Recorded OVERRIDDEN decision | INTERNAL_REVIEW |
 | REPORT_AWAITING_APPROVAL | Manager approves current version and hash | REPORT_APPROVED_AWAITING_DISPATCH |
 | REPORT_AWAITING_APPROVAL or REPORT_APPROVED_AWAITING_DISPATCH | Report revision initiated under workflow guards | REPORT_DRAFT_PENDING |
 | REPORT_APPROVED_AWAITING_DISPATCH | Human confirms actual dispatch of approved version | AWAITING_CORRECTED_INVOICE |
 
-Export leaves the current status intact. Action failures surface through action status while leaving the decision-driven workflow status intact. The status shows local progress. RESOLVED means authorization was recorded. AWAITING_CORRECTED_INVOICE and INTERNAL_REVIEW are stopping points for the MVP. Reject arbitrary status changes, repeated dispatch confirmation, edits after dispatch, closure, correction and authorization replacement. Keep verification details, action errors and event history linked through existing verification IDs.
+Export leaves the current status intact. Action failures surface through action status while leaving the decision-driven workflow status intact. If recording an action's outcome or transition fails, the transaction rolls back and the action remains available for retry. The status shows local progress. RESOLVED means authorization was recorded. AWAITING_CORRECTED_INVOICE and INTERNAL_REVIEW are stopping points for the MVP. An exact repeated dispatch confirmation returns the existing record. Conflicting confirmations, arbitrary status changes, edits after dispatch, closure, correction and authorization replacement are rejected.
+
+The workstation migration initializes eligible undecided records to PENDING_MANAGER_REVIEW. It derives status for existing signed workstation decisions from the committed sign-off and available ledger, action, report, revision, approval and dispatch evidence. Prior history stays as recorded, with transition fields unset. Historical decisions without workstation sign-off and ineligible verifications have an unset workflow status. Migration preserves the original evidence and creates no historical transition events or downstream operations.
+
+M3 could record report approval before the payment block. If the block is still outstanding during migration, the workflow remains REPORT_DRAFT_PENDING. Completing the block with a saved draft and no open revision makes the workflow ready for report review. The earlier approval remains in history. A manager can request a revision, publish a new version and approve that version to enable dispatch. There is no policy for retroactively applying the earlier sign-off as a new transition.
+
+A transition is recorded on the append-only event for its durable operation. The event stores the verification ID, previous and new status, actor, role, UTC timestamp, reason and operation reference. A database write transaction commits the operation, event and status together. Report approval and dispatch continue to reference the exact validated report and export records.
+
+### A24–A25 workstation workflow views
+
+The existing verification pages use the workstation workflow list, detail and history read endpoints. The list can filter by persisted status, including unset status. Detail and history share the verification ID with the decision and report controls. They expose saved results and display-safe errors. Report preview and email draft download continue through the existing guarded artifact endpoints. Manager and procurement users see the same saved history, with operations available according to their selected role and current workflow state.
 
 ## 6. Evaluation and scope history
 

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { VerificationRow, useApi } from "@/lib/api";
+import { VerificationRow, WorkflowSummary, useApi, workflowLabels } from "@/lib/api";
 import { eur, num, secs, when } from "@/lib/format";
 import { useSource } from "@/components/source";
 import { Card, Empty, ErrorNote, FlagChips, PageHeader, PathBadge, ReviewPill, Spinner } from "@/components/ui";
@@ -12,14 +12,20 @@ export default function VerificationsPage() {
   const { data: rows, error, loading } = useApi<VerificationRow[]>(`/api/verifications?source=${encodeURIComponent(source)}`, 10000);
   const [path, setPath] = useState<"all" | "A" | "B">("all");
   const [state, setState] = useState<"all" | "flagged" | "pending">("all");
+  const [workflowFilter, setWorkflowFilter] = useState("");
+  const workstation = source === "app";
+  const { data: workflows, error: workflowError } = useApi<WorkflowSummary[]>(
+    workstation ? "/api/workflows" + (workflowFilter ? "?status=" + encodeURIComponent(workflowFilter) : "") : null, 10000,
+  );
+  const workflowById = new Map(workflows?.map((row) => [row.id, row]));
   const shown = (rows ?? []).filter(
-    (r) => (path === "all" || r.path === path) && (state === "all" || (state === "flagged" ? r.flags.length > 0 : r.review_state === "PENDING_REVIEW")),
+    (r) => (!workstation || !workflowFilter || workflowById.has(r.id)) && (path === "all" || r.path === path) && (state === "all" || (state === "flagged" ? r.flags.length > 0 : r.review_state === "PENDING_REVIEW")),
   );
 
   return (
     <>
       <PageHeader
-        title="Evidence"
+        title={workstation ? "Workflows and evidence" : "Evidence"}
         sub="Every verification with its tool calls, retrieved evidence, calculations and citations."
         right={
           <div className="flex gap-2">
@@ -28,7 +34,15 @@ export default function VerificationsPage() {
           </div>
         }
       />
-      <ErrorNote error={error} />
+      <ErrorNote error={error ?? workflowError} />
+      {workstation && <label className="mb-3 block text-sm">
+        Workflow status
+        <select className="ml-2 rounded-lg border border-line p-2" value={workflowFilter}
+          onChange={(event) => setWorkflowFilter(event.target.value)}>
+          <option value="">All statuses</option>
+          {Object.entries(workflowLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+        </select>
+      </label>}
       <Card>
         {loading && !rows ? (
           <Spinner label="Loading…" />
@@ -39,7 +53,7 @@ export default function VerificationsPage() {
             <table className="num w-full text-[13px]">
               <thead>
                 <tr className="border-b border-line text-left text-xs text-ink-2">
-                  {["Package", "Path", "Run", "Recommendation", "Impact", "Time", "Tokens", "Steps", "Invalid calls", "Created", "Review"].map((h) => (
+                  {["Package", "Path", "Run", "Recommendation", "Impact", "Time", "Tokens", "Steps", "Invalid calls", "Created", "Review", ...(workstation ? ["Workflow"] : [])].map((h) => (
                     <th key={h} className="py-2 pr-3 font-semibold">
                       {h}
                     </th>
@@ -70,6 +84,10 @@ export default function VerificationsPage() {
                     <td className="py-2">
                       <ReviewPill state={r.review_state} decision={r.decision} />
                     </td>
+                    {workstation && <td className="py-2">
+                      {workflowById.has(r.id) ? workflowLabels[workflowById.get(r.id)?.status ?? "unset"] : "Status unavailable"}
+                      {workflowById.get(r.id)?.has_failure && <p className="text-bad">Action failed</p>}
+                    </td>}
                   </tr>
                 ))}
               </tbody>

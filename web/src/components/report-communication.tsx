@@ -18,13 +18,14 @@ type Props = {
   role: string;
   reviewer: string;
   setReviewer: (name: string) => void;
+  onWorkflowChanged: () => void;
   onDispatched: () => void;
 };
 
 const input = "block w-full rounded-lg border border-line bg-white px-2 py-1.5";
 const button = "btn-primary px-3 py-2 text-sm disabled:opacity-50";
 
-export function ReportCommunication({ base, target, role, reviewer, setReviewer, onDispatched }: Props) {
+export function ReportCommunication({ base, target, role, reviewer, setReviewer, onDispatched, onWorkflowChanged }: Props) {
   const path = base + "/report/communication";
   const { data, error: loadError, reload } = useApi<Communication>(path);
   const [saved, setSaved] = useState<Communication>();
@@ -80,6 +81,7 @@ export function ReportCommunication({ base, target, role, reviewer, setReviewer,
         reload();
       }
     } finally {
+      if (action !== "download") onWorkflowChanged();
       setBusy(false);
     }
   }

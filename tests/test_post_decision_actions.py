@@ -45,6 +45,10 @@ def rows(db, table):
         return [dict(row) for row in con.execute(f"SELECT * FROM {table}")]
 
 
+def attempt_events(db):
+    return [event for event in rows(db, "workflow_events") if event["event_type"] == "ACTION_OUTCOME"]
+
+
 @pytest.mark.parametrize(("decision", "types"), [
     (Decision.APPROVED, {"AUTHORIZE_PAYMENT"}),
     (Decision.REJECTED, {"BLOCK_PAYMENT", "DRAFT_DISCREPANCY_REPORT"}),
@@ -93,7 +97,8 @@ def test_a08_benchmark_and_invalid_signoff_cannot_execute(db):
         actions.run_pending_actions(db, vid)
     with pytest.raises(ValidationError):
         store.approve(db, vid, "INVALID", "Reviewer", workflow_role="manager")
-    store.approve(db, vid, Decision.APPROVED, "Legacy reviewer")
+    with pytest.raises(ValueError, match="simulated manager"):
+        store.approve(db, vid, Decision.APPROVED, "Missing role")
     with pytest.raises(ValueError, match="sign-off"):
         actions.run_pending_actions(db, vid)
     assert rows(db, "actions") == rows(db, "payment_ledger") == []
@@ -115,7 +120,7 @@ def test_a09_clean_authorization_is_exact_and_idempotent(db):
     assert provenance["evidence"] == confirmation.evidence
     assert (provenance["actor"], provenance["role"]) == ("Confirmer", "manager")
     assert provenance["confirmed_at"] <= ledger["created_at"]
-    event, = rows(db, "workflow_events")
+    event, = attempt_events(db)
     assert event["outcome"] == "DONE"
     assert event["action_id"] == ledger["action_id"] == result[0]["id"]
     assert event["output_ref"] == result[0]["output_ref"]
@@ -170,7 +175,7 @@ def test_a09_block_and_hold_without_monetary_claims(db, decision, outcome):
     assert ledger["amount"] is ledger["currency"] is None
     if decision == Decision.REJECTED:
         assert actual == {"BLOCK_PAYMENT": "DONE", "DRAFT_DISCREPANCY_REPORT": "DONE"}
-        assert len(rows(db, "workflow_events")) == 2
+        assert len(attempt_events(db)) == 2
     else:
         assert actual == {"HOLD_PAYMENT": "DONE"}
 
@@ -215,7 +220,7 @@ def test_a10_failed_execution_records_event_and_preserves_audit(db):
                        BEGIN SELECT RAISE(FAIL, 'synthetic write failure'); END""")
 
     result, = actions.run_pending_actions(db, vid, confirmation=confirm(vid))
-    event, = rows(db, "workflow_events")
+    event, = attempt_events(db)
     assert result["status"] == event["outcome"] == "FAILED"
     assert result["error"] == event["error"] == "synthetic write failure"
     assert rows(db, "payment_ledger") == []
@@ -232,7 +237,7 @@ def test_a10_event_write_failure_rolls_back_ledger_and_action(db):
                        BEGIN SELECT RAISE(ABORT, 'synthetic event failure'); END""")
     with pytest.raises(sqlite3.IntegrityError, match="synthetic event failure"):
         actions.run_pending_actions(db, vid)
-    assert rows(db, "payment_ledger") == rows(db, "workflow_events") == []
+    assert rows(db, "payment_ledger") == attempt_events(db) == []
     assert {row["status"] for row in rows(db, "actions")} == {"PENDING"}
     assert rows(db, "decisions")[0]["decision"] == "REJECTED"
 
@@ -249,7 +254,7 @@ def test_a10_events_are_append_only(db):
         ):
             with pytest.raises(sqlite3.IntegrityError):
                 con.execute(statement)
-    assert rows(db, "workflow_events")[0]["actor"] == "Reviewer"
+    assert attempt_events(db)[0]["actor"] == "Reviewer"
 
 
 def test_a10_json_projection_error_surfaces_after_sqlite_commit(db):
@@ -288,7 +293,7 @@ def test_a11_recovers_failed_attempt_with_original_evidence(db, monkeypatch):
         patch.setattr(actions, "_write_ledger", fail_write)
         failed, = actions.run_pending_actions(db, vid)
     assert failed["status"] == "FAILED"
-    prior, = rows(db, "workflow_events")
+    prior, = attempt_events(db)
     for replacement in ({"amount": Decimal("12")}, {"supplier": "Other"}, {"invoice_number": "Other"},
                         {"currency": "USD"}, {"evidence": "changed"}):
         with pytest.raises(ValueError, match="conflicts"):
@@ -303,9 +308,11 @@ def test_a11_recovers_failed_attempt_with_original_evidence(db, monkeypatch):
     ledger, = rows(db, "payment_ledger")
     assert ledger["reviewer"] == "Original manager"
     assert json.loads(ledger["confirmation_json"]) == json.loads(saved["payload"]) | {"confirmed_at": saved["confirmed_at"]}
-    first, second = sorted(rows(db, "workflow_events"), key=lambda row: row["attempt"])
+    first, second = sorted(attempt_events(db), key=lambda row: row["attempt"])
     assert first == prior
-    assert (second["attempt"], second["outcome"], second["actor"]) == (2, "DONE", "Recovery manager")
+    assert (second["operation_ref"], second["outcome"], second["actor"]) == (
+        f"actions:{original['id']}:2", "DONE", "Recovery manager",
+    )
     with closing(store.connect(db)) as con, con, pytest.raises(ValueError, match="completed"):
         store.record_action_outcome(con, original["id"], "FAILED", error="late failure")
     assert retry(db, original) == result
@@ -319,7 +326,7 @@ def test_a11_permissions(db, reviewer, role):
     action = signoff_with_intent(db, vid)
     with pytest.raises(ValueError, match="named simulated manager"):
         actions.retry_action(db, vid, action["id"], reviewer=reviewer, role=role)
-    assert rows(db, "workflow_events") == rows(db, "payment_ledger") == []
+    assert attempt_events(db) == rows(db, "payment_ledger") == []
 
 
 def test_a11_missing_evidence_requires_separate_manager_confirmation(db):
@@ -332,7 +339,7 @@ def test_a11_missing_evidence_requires_separate_manager_confirmation(db):
     actions.confirm_missing_payment(db, confirm(vid))
     assert not rows(db, "payment_ledger")
     assert retry(db, action)["status"] == "DONE"
-    assert [r["outcome"] for r in sorted(rows(db, "workflow_events"), key=lambda r: r["attempt"])] == [
+    assert [r["outcome"] for r in sorted(attempt_events(db), key=lambda r: r["attempt"])] == [
         "FAILED", "FAILED", "DONE",
     ]
 
@@ -348,7 +355,7 @@ def test_a11_report_retry_preserves_workstation_and_action_guards(db):
     with pytest.raises(ValueError, match="workstation"):
         retry(db.parent.parent / "benchmark" / db.name, report)
     assert all(row["status"] == "PENDING" and row["attempt_count"] == 0 for row in rows(db, "actions"))
-    assert not rows(db, "workflow_events")
+    assert not attempt_events(db)
     assert retry(db, report)["status"] == "DONE"
     assert not rows(db, "payment_ledger")  # Retry targets only the requested draft.
 
@@ -373,7 +380,7 @@ def test_a11_concurrent_retries(db, monkeypatch, same_action):
         results = [future.result(timeout=25) for future in futures]
 
     ledger, = rows(db, "payment_ledger")
-    events = rows(db, "workflow_events")
+    events = attempt_events(db)
     if same_action:
         assert results[0] == results[1]
         assert len(events) == 1
@@ -401,7 +408,7 @@ def test_a11_contention_surfaces_without_an_attempt(db, monkeypatch):
         patch.setattr(store, "connect", short_wait)
         with pytest.raises(sqlite3.OperationalError, match="locked"):
             retry(db, action)
-    assert not rows(db, "workflow_events")
+    assert not attempt_events(db)
     assert rows(db, "actions")[0]["attempt_count"] == 0
     assert retry(db, action)["attempt_count"] == 1
 

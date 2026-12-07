@@ -11,7 +11,7 @@ from pathlib import Path
 import pymupdf
 from pydantic import BaseModel, ConfigDict, Field
 
-from agent_on_duty.audit import reports, store
+from agent_on_duty.audit import reports, store, workflow
 from agent_on_duty.schemas import Flag, SourceRef
 
 FACTUAL_FIELDS = {"supplier_name", "invoice_number", "po_number", "currency"}
@@ -127,15 +127,13 @@ def _recorded(result):
         raise sqlite3.IntegrityError("revision write was not recorded")
 
 
-def _manager_event(con, row, kind, reviewer, timestamp, output_ref):
-    result = con.execute(
-        """INSERT INTO workflow_events
-           (verification_id, action_id, event_type, attempt, actor, role, created_at, outcome, output_ref)
-           VALUES (?, ?, ?, (SELECT coalesce(max(attempt), 0) + 1 FROM workflow_events WHERE action_id = ?),
-                   ?, 'manager', ?, 'DONE', ?)""",
-        (row["verification_id"], row["action_id"], kind, row["action_id"], reviewer, timestamp, output_ref),
+def _manager_event(con, row, kind, reviewer, timestamp, output_ref, *, previous, next_status, reason):
+    workflow.record_event(
+        con, verification_id=row["verification_id"], action_id=row["action_id"], event_type=kind,
+        actor=reviewer, role="manager", timestamp=timestamp, output_ref=output_ref,
+        previous_status=previous, new_status=next_status, reason=reason,
+        operation_ref=f"report_revision_requests:{row['report_id']}:{row['version']}",
     )
-    _recorded(result)
 
 
 def request_revision(db_path, verification_id, target, *, reviewer, role, reason):
@@ -149,13 +147,16 @@ def request_revision(db_path, verification_id, target, *, reviewer, role, reason
             if request["reason"] != reason:
                 raise reports.ReportError("A revision was already requested for this version.")
             return _revision_state(con, row)
+        previous = reports._require_workflow(con, verification_id, workflow.AWAITING_APPROVAL,
+                                             workflow.AWAITING_DISPATCH)
         now = store._now()
         _recorded(con.execute(
             """INSERT INTO report_revision_requests (report_id, parent_version, reason, requested_by, requested_at)
                VALUES (?, ?, ?, ?, ?)""",
             (row["report_id"], row["version"], reason, reviewer.strip(), now),
         ))
-        _manager_event(con, row, "REPORT_REVISION_REQUESTED", reviewer.strip(), now, row["output_ref"])
+        _manager_event(con, row, "REPORT_REVISION_REQUESTED", reviewer.strip(), now, row["output_ref"],
+                       previous=previous, next_status=workflow.DRAFT_PENDING, reason=reason)
         return _revision_state(con, row)
 
 
@@ -197,6 +198,7 @@ def prepare_revision(db_path, verification_id, target, *, reviewer, role, propos
         _verify_parent(db_path, row, target)
         if store.pending_report_revision(con, row["report_id"], row["version"]) is None:
             raise reports.ReportError(NO_REQUEST)
+        reports._require_workflow(con, verification_id, workflow.DRAFT_PENDING)
         latest = _latest_proposal(con, row)
         findings, fields = _findings(con, row), _published_fields(con, row)
         changes = _validate_edits(edits, findings, fields)
@@ -240,6 +242,9 @@ def publish_revision(db_path, verification_id, target, *, reviewer, role, propos
         _verify_parent(db_path, row, target)
         if store.pending_report_revision(con, report_id, parent_version) is None:
             raise reports.ReportError(NO_REQUEST)
+        reports._require_workflow(con, verification_id, workflow.DRAFT_PENDING)
+        if not workflow.rejection_actions_done(con, verification_id):
+            raise reports.ReportError("Revision publication requires a recorded payment block and draft.")
         proposal = _latest_proposal(con, row)
         if proposal is None or proposal["id"] != proposal_id:
             raise reports.ReportError(STALE_PROPOSAL)
@@ -270,5 +275,7 @@ def publish_revision(db_path, verification_id, target, *, reviewer, role, propos
                WHERE report_id = ? AND parent_version = ?""",
             (proposal_id, reviewer.strip(), now, report_id, parent_version),
         ))
-        _manager_event(con, row, "REPORT_REVISION_PUBLISHED", reviewer.strip(), now, reference)
+        _manager_event(con, row, "REPORT_REVISION_PUBLISHED", reviewer.strip(), now, reference,
+                       previous=workflow.DRAFT_PENDING, next_status=workflow.AWAITING_APPROVAL,
+                       reason="Manager published the revised report for approval")
         return reports._review_record(con, reports._current_version(con, verification_id))

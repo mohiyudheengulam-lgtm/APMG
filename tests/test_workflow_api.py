@@ -62,6 +62,12 @@ def test_api_block_and_hold(http, decision, expected):
     assert response.status_code == 200
     assert {a["type"]: a["status"] for a in response.json()["actions"]} == expected
     assert all(not a["retryable"] for a in response.json()["actions"])
+    if decision == "OVERRIDDEN":
+        route = f"/api/workflows/{vid}"
+        assert client.get(route).json()["status"] == "INTERNAL_REVIEW"
+        assert [event["new_status"] for event in client.get(route + "/history").json()] == ["INTERNAL_REVIEW", None]
+        assert client.post(url + "/decision", json=MANAGER | {"decision": "REJECTED"}).status_code == 409
+        assert client.get(route).json()["status"] == "INTERNAL_REVIEW"
 
 
 def test_api_report_retry_checks_role_ownership_and_completed_artifact(http):
@@ -108,11 +114,13 @@ def test_api_benchmark_and_failed_verification(http):
     benchmark = db.parent.parent / "benchmark" / db.name
     bid = save(benchmark)
     url = f"/api/verifications/{bid}"
+    original = benchmark.read_bytes()
     assert client.get("/api/verifications?source=benchmark").status_code == 200
     for route, extra in [("decision", {"decision":"REJECTED"}), ("payment-confirmation", {"payment": PAYMENT}),
                          ("actions/example/retry", {})]:
         assert client.post(url+"/"+route+"?source=benchmark", json=MANAGER | extra).status_code == 403
     assert client.get(url+"/actions?source=benchmark").status_code == 403
+    assert benchmark.read_bytes() == original
 
 
 def test_api_missing_confirmation_and_retry(http):
@@ -123,6 +131,12 @@ def test_api_missing_confirmation_and_retry(http):
     assert result["decision"] == "APPROVED" and result["needs_confirmation"]
     action, = result["actions"]
     assert action["status"] == "FAILED" and action["error"] and action["retryable"]
+    saved = f"/api/workflows/{vid}"
+    assert client.get(saved).json()["status"] == "PAYMENT_AUTHORIZATION_PENDING"
+    failed_history = client.get(saved + "/history").json()
+    assert [(e["outcome"], e["new_status"]) for e in failed_history] == [
+        ("DONE", "PAYMENT_AUTHORIZATION_PENDING"), ("FAILED", None),
+    ]
     confirm = url+"/payment-confirmation"
     assert client.post(confirm, json=MANAGER | {"payment":PAYMENT}).status_code == 200
     assert client.post(confirm, json=MANAGER | {"payment":PAYMENT | {"amount":"110"}}).status_code == 409
@@ -132,7 +146,14 @@ def test_api_missing_confirmation_and_retry(http):
     done = client.post(url+suffix,json=MANAGER).json()
     assert done["actions"][0]["id"] == action["id"]
     assert (done["actions"][0]["status"],done["actions"][0]["attempt_count"]) == ("DONE",2)
+    finished_history = client.get(saved + "/history").json()
+    assert finished_history[:-1] == failed_history and finished_history[-1]["new_status"] == "RESOLVED"
+    assert client.get(saved).json()["status"] == "RESOLVED"
     assert client.post(url+suffix,json=MANAGER).json() == done
+    assert client.post(confirm, json=MANAGER | {"payment": PAYMENT | {"amount": "110"}}).status_code == 409
+    assert client.post(url + "/decision", json=MANAGER | {"decision": "REJECTED"}).status_code == 409
+    assert client.get(saved + "/history").json() == finished_history
+    assert client.get(saved).json()["actions"][0]["ledger"]["amount"] == PAYMENT["amount"]
     assert client.get(url+"/actions").json() == done
 
 
@@ -153,6 +174,16 @@ def test_api_projection_failure_recovers_committed_decision(http):
     stored = client.get(url+"/actions").json()
     assert stored["decision"] == "APPROVED" and not stored["decision_eligible"]
     assert stored["actions"][0]["status"] == "PENDING"
+    workflow_url = f"/api/workflows/{vid}"
+    assert client.get(workflow_url).json()["status"] == "PAYMENT_AUTHORIZATION_PENDING"
+    pending_history = client.get(workflow_url + "/history").json()
+    assert [event["new_status"] for event in pending_history] == ["PAYMENT_AUTHORIZATION_PENDING"]
+    action = stored["actions"][0]
+    assert client.post(url + f"/actions/{action['id']}/retry", json=MANAGER).status_code == 200
+    assert client.get(workflow_url).json()["status"] == "RESOLVED"
+    assert [event["new_status"] for event in client.get(workflow_url + "/history").json()] == [
+        "PAYMENT_AUTHORIZATION_PENDING", "RESOLVED",
+    ]
     detail = client.get(url).json()
     assert detail["row"]["decision"] == "APPROVED" and "audit_path" not in detail["row"]
 
@@ -162,3 +193,47 @@ def test_legacy_streamlit_has_no_direct_decision_writer():
     tree = ast.parse(path.read_text(encoding="utf-8"))
     assert not any(isinstance(n, ast.alias) and n.name == "approve" for n in ast.walk(tree))
     assert "Use the web workstation for manager decisions" in path.read_text(encoding="utf-8")
+
+
+def test_workflow_read_routes_filter_and_isolate(http):
+    client, db = http
+    assert client.get("/api/workflows").json() == []
+    pending = save(db)
+    unset = save(db, status=RunStatus.ERROR)
+    rejected = save(db)
+    base = f"/api/verifications/{rejected}"
+    assert client.post(base + "/decision", json=MANAGER | {"decision": "REJECTED"}).status_code == 200
+    look = "/api/workflows"
+    for status, vid in (("unset", unset), ("PENDING_MANAGER_REVIEW", pending), ("REPORT_AWAITING_APPROVAL", rejected)):
+        listed = client.get(look, params={"status": status}).json()
+        assert [row["id"] for row in listed] == [vid]
+    detail = client.get(f"{look}/{rejected}").json()
+    assert detail["status"] == "REPORT_AWAITING_APPROVAL"
+    assert detail["report"]["version"] == 1 and detail["report"]["dispatch"] is None
+    assert len(detail["actions"]) == 2
+    assert client.get(f"{look}/{unset}").json()["status"] is None
+    history = client.get(f"{look}/{rejected}/history").json()
+    assert [event["new_status"] for event in history] == ["REPORT_DRAFT_PENDING", None, "REPORT_AWAITING_APPROVAL"]
+    assert client.get(f"{look}/{pending}/history").json() == []
+    for path in (look, f"{look}/{rejected}", f"{look}/{rejected}/history"):
+        assert client.get(path, params={"source": "bench"}).status_code == 403
+        assert client.patch(path, json={"status": "RESOLVED"}).status_code == 405
+    assert client.get(look, params={"status": "whatever"}).status_code == 422
+    assert client.get(f"{look}/missing/history").status_code == 404
+
+
+def test_workflow_reads_redact_private_action_errors(http):
+    client, db = http
+    vid = save(db)
+    with store.connect(db) as con:
+        con.execute("""CREATE TRIGGER fail_ledger BEFORE INSERT ON payment_ledger
+                       BEGIN SELECT RAISE(FAIL, 'private database diagnostic'); END""")
+    assert client.post(f"/api/verifications/{vid}/decision", json=MANAGER | {
+        "decision": "APPROVED", "payment": PAYMENT,
+    }).status_code == 200
+    detail = client.get(f"/api/workflows/{vid}").json()
+    history = client.get(f"/api/workflows/{vid}/history").json()
+    assert detail["status"] == "PAYMENT_AUTHORIZATION_PENDING"
+    assert detail["actions"][0]["error"] == history[-1]["error"]
+    assert "private database diagnostic" not in history[-1]["error"]
+    assert client.get("/api/workflows").json()[0]["has_failure"]

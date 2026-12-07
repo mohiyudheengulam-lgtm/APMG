@@ -59,7 +59,9 @@ def test_revision_api_preserves_findings_and_history(http):
     base = f"/api/verifications/{vid}/report"
     revision = base + "/revision"
     first_pdf = client.get(base + "/preview", params=target(original)).content
-    before = {name: rows(db, name) for name in ("decisions", "actions", "payment_ledger", "verifications")}
+
+    before = {name: rows(db, name) for name in ("decisions", "actions", "payment_ledger")}
+    original_verification, = rows(db, "verifications")
     body = target(original) | MANAGER
     assert client.post(revision + "/request", json=body | EDITOR | {"reason": REASON}).status_code == 403
     assert client.post(revision + "/request", json=body | {"reason": "  "}).status_code == 422
@@ -104,6 +106,7 @@ def test_revision_api_preserves_findings_and_history(http):
     initial = next(row for row in rows(db, "report_versions") if row["version"] == 1)
     assert (db.parent / initial["output_ref"]).read_bytes() == first_pdf
     assert all(rows(db, name) == saved for name, saved in before.items())
+    assert rows(db, "verifications") == [original_verification | {"workflow_status": "REPORT_AWAITING_APPROVAL"}]
     assert [row["version"] for row in rows(db, "report_approvals")] == [1]
     with pytest.raises(reports.ReportError, match="current approved"):
         communication(db, vid, revised)
@@ -209,7 +212,7 @@ def test_publish_failure_leaves_parent_and_recovers_exact_orphan(db, monkeypatch
     assert rows(db, "decisions")[0]["decision"] == "REJECTED"
 
 
-def test_conflicting_future_file_and_confirmed_dispatch_fail_closed(db):
+def test_conflicting_future_file_and_forged_dispatch_fail_closed(db):
     vid, report = report_fixture(db)
     request(db, vid, report)
     proposal = prepare(db, vid, report)["proposal"]
@@ -219,18 +222,14 @@ def test_conflicting_future_file_and_confirmed_dispatch_fail_closed(db):
     with pytest.raises(reports.ReportError, match="conflicts"):
         publish(db, vid, report, proposal["id"])
     assert path.read_bytes() == b"synthetic conflict"
-    with closing(store.connect(db)) as con, con:
+    with closing(store.connect(db)) as con, con, pytest.raises(sqlite3.IntegrityError, match="invalid workflow transition"):
         con.execute(
             """INSERT INTO workflow_events (verification_id, action_id, event_type, attempt, actor, role,
                                             created_at, outcome, output_ref)
                VALUES (?, ?, 'SUPPLIER_DISPATCH_CONFIRMED', 99, 'Fixture manager', 'manager', ?, 'DONE', ?)""",
             (vid, version["action_id"], store._now(), version["output_ref"]),
         )
-    assert revisions.revision_state(db, vid)["dispatched"] is True
-    for attempt in (lambda: request(db, vid, report), lambda: prepare(db, vid, report),
-                    lambda: publish(db, vid, report, proposal["id"])):
-        with pytest.raises(reports.ReportError, match="dispatch is confirmed"):
-            attempt()
+    assert revisions.revision_state(db, vid)["dispatched"] is False
     assert rows(db, "report_versions") == [version]
 
 

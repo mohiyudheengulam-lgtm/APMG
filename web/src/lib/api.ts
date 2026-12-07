@@ -198,3 +198,17 @@ export function useApi<T>(url: string | null, pollMs?: number) {
     reload,
   };
 }
+
+export const workflowLabels: Record<string, string> = {
+  PENDING_MANAGER_REVIEW: "Pending manager review",
+  PAYMENT_AUTHORIZATION_PENDING: "Local authorization pending",
+  RESOLVED: "Local payment authorized",
+  REPORT_DRAFT_PENDING: "Report draft pending",
+  REPORT_AWAITING_APPROVAL: "Report awaiting approval",
+  REPORT_APPROVED_AWAITING_DISPATCH: "Report approved, awaiting dispatch",
+  AWAITING_CORRECTED_INVOICE: "Awaiting corrected invoice",
+  INTERNAL_REVIEW: "Internal review",
+  unset: "Workflow status not recorded",
+};
+
+export type WorkflowSummary = { id: string; status: string | null; has_failure: boolean };

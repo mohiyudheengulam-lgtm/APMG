@@ -18,6 +18,8 @@ type Report = {
 
 type Props = {
   base: string;
+  workflowStatus: string | null;
+  onWorkflowChanged: () => void;
   role: string;
   reviewer: string;
   setReviewer: (name: string) => void;
@@ -25,7 +27,7 @@ type Props = {
 
 const errorText = (error: unknown) => error instanceof Error ? error.message : "The report request was interrupted.";
 
-export function ReportReview({ base, role, reviewer, setReviewer }: Props) {
+export function ReportReview({ base, role, reviewer, setReviewer, workflowStatus, onWorkflowChanged }: Props) {
   const [report, setReport] = useState<Report>();
   const [refresh, setRefresh] = useState(0);
   const [showPdf, setShowPdf] = useState(false);
@@ -77,6 +79,7 @@ export function ReportReview({ base, role, reviewer, setReviewer }: Props) {
   function reloadReport() {
     closePreview();
     setReport(undefined);
+    onWorkflowChanged();
     setRefresh((previous) => previous + 1);
   }
 
@@ -94,6 +97,7 @@ export function ReportReview({ base, role, reviewer, setReviewer }: Props) {
       reloadReport();
       setError(errorText(failure));
     } finally {
+      onWorkflowChanged();
       setSaving(false);
     }
   }
@@ -113,19 +117,19 @@ export function ReportReview({ base, role, reviewer, setReviewer }: Props) {
       {showPdf && !previewUrl && <p role="status">Checking and loading the PDF…</p>}
       {previewUrl && <iframe title={`Discrepancy report PDF, version ${report.version}`} src={previewUrl}
         className="h-[65vh] min-h-80 w-full rounded-lg border border-line bg-surface" />}
-      {role === "manager" && !report.approval && !report.revision_pending && <fieldset disabled={saving} className="space-y-2">
+      {role === "manager" && workflowStatus === "REPORT_AWAITING_APPROVAL" && !report.approval && !report.revision_pending && <fieldset disabled={saving} className="space-y-2">
         <legend className="font-medium">Manager report approval</legend>
         <label className="block">Report approver name<input value={reviewer} onChange={(event) => setReviewer(event.target.value)}
           className="block w-full rounded-xl border border-line px-3 py-2" /></label>
         <button className="btn-primary px-4 py-2 text-sm disabled:opacity-50" disabled={!previewUrl || !reviewer.trim()}
           onClick={approve}>Approve previewed version</button>
       </fieldset>}
-      {target && <ReportRevision base={base} target={target} role={role} reviewer={reviewer}
+      {target && (report.dispatched || report.revision_pending || workflowStatus === "REPORT_AWAITING_APPROVAL" || workflowStatus === "REPORT_APPROVED_AWAITING_DISPATCH") && <ReportRevision base={base} target={target} role={role} reviewer={reviewer}
         setReviewer={setReviewer} pending={report.revision_pending} dispatched={report.dispatched}
         disabled={saving} onReportChanged={reloadReport} />}
       {target && (report.communication_eligible || report.dispatched) &&
         <ReportCommunication base={base} target={target} role={role} reviewer={reviewer}
-          setReviewer={setReviewer} onDispatched={reloadReport} />}
+          setReviewer={setReviewer} onDispatched={reloadReport} onWorkflowChanged={onWorkflowChanged} />}
     </>}
     {saving && <p role="status">Saving report approval…</p>}
     {error && <p role="alert" className="text-bad">{error}</p>}

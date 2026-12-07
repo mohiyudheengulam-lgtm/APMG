@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import tempfile
 import unicodedata
 from contextlib import closing
@@ -13,7 +14,7 @@ from pathlib import Path
 
 import pymupdf
 
-from agent_on_duty.audit import store
+from agent_on_duty.audit import store, workflow
 
 from agent_on_duty.schemas import Flag, Recommendation
 
@@ -251,7 +252,7 @@ def create_draft(con, db_path: Path, decision, action) -> str:
         raise
     except (OSError, RuntimeError, ValueError, pymupdf.mupdf.FzErrorBase) as exc:
         raise ReportError(WRITE_ERROR) from exc
-    con.execute(
+    result = con.execute(
         """INSERT INTO report_versions (
                report_id, version, action_id, verification_id, output_ref, sha256,
                decision, decision_reviewer, decision_role, decision_timestamp
@@ -259,6 +260,8 @@ def create_draft(con, db_path: Path, decision, action) -> str:
         (report_id, VERSION, action["id"], decision["verification_id"], reference, digest,
          decision["decision"], decision["reviewer"], decision["role"], decision["timestamp"]),
     )
+    if result.rowcount != 1:
+        raise sqlite3.IntegrityError("report draft was not recorded")
     return reference
 
 
@@ -350,7 +353,10 @@ def _review_record(con, row) -> dict:
         "approval": dict(approval) if approval is not None else None,
         "revision_pending": pending,
         "dispatched": dispatched,
-        "communication_eligible": approval is not None and blocked and not pending and not dispatched,
+        "communication_eligible": (
+            approval is not None and blocked and not pending and not dispatched
+            and workflow.status(con, row["verification_id"]) == workflow.AWAITING_DISPATCH
+        ),
     }
 
 
@@ -363,6 +369,13 @@ def current_report(db_path: Path, verification_id: str) -> dict:
         row = _current_version(con, verification_id)
         _require_matching_pdf(db_path, row)
         return _review_record(con, row)
+
+
+def _require_workflow(con, verification_id, *allowed):
+    try:
+        return workflow.require(con, verification_id, *allowed)
+    except ValueError as exc:
+        raise ReportError(str(exc)) from exc
 
 
 def approve_report(
@@ -382,11 +395,14 @@ def approve_report(
         if record["revision_pending"]:
             raise ReportError(REVISION_PENDING)
         if record["approval"] is None:
-            con.execute(
+            _require_workflow(con, verification_id, workflow.AWAITING_APPROVAL)
+            result = con.execute(
                 "INSERT INTO report_approvals (report_id, version, sha256, reviewer, role, approved_at) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
                 (report_id, version, sha256, reviewer.strip(), role, store._now()),
             )
+            if result.rowcount != 1:
+                raise sqlite3.IntegrityError("report approval was not recorded")
             record = _review_record(con, row)
         return record
 
@@ -410,6 +426,8 @@ def _approved_communication_report(con, db_path: Path, verification_id: str, rep
     record = _review_record(con, row)
     if record["approval"] is None or record["revision_pending"]:
         raise ReportError("Supplier communication requires a current approved report without a pending revision or dispatch.")
-    if not record["communication_eligible"] and not record["dispatched"]:
-        raise ReportError("Supplier communication requires a recorded payment block.")
+    if not record["dispatched"]:
+        _require_workflow(con, verification_id, workflow.AWAITING_DISPATCH)
+        if not record["communication_eligible"]:
+            raise ReportError("Supplier communication requires a recorded payment block.")
     return row, record

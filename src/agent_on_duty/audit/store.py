@@ -20,6 +20,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from agent_on_duty.agent.react import MAX_STEPS, MODEL, RUN_OPTIONS, THINK, AgentRun, RunStatus
+from agent_on_duty.audit import workflow
 from agent_on_duty.paths import RESULTS
 from agent_on_duty.schemas import Decision, ManagerDecision, ReviewState
 
@@ -53,7 +54,7 @@ BEGIN SELECT RAISE(ABORT, 'no manager decision recorded'); END;
 """
 
 ACTION_SCHEMA = """
-BEGIN;
+BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS actions (
     id TEXT NOT NULL PRIMARY KEY,
     verification_id TEXT NOT NULL REFERENCES verifications(id) REFERENCES decisions(verification_id),
@@ -158,7 +159,7 @@ WORKFLOW_EVENT_COLUMNS = """
 """
 
 WORKFLOW_SCHEMA = """
-BEGIN;
+BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS workflow_signoffs (
     verification_id TEXT NOT NULL PRIMARY KEY REFERENCES decisions(verification_id),
     role TEXT NOT NULL CHECK (role = 'manager')
@@ -319,19 +320,7 @@ WHEN NEW.event_type = 'REPORT_APPROVED' AND (
     )
 )
 BEGIN SELECT RAISE(ABORT, 'approval event requires a matching, unaudited approval'); END;
-CREATE TRIGGER IF NOT EXISTS report_approval_records_event
-AFTER INSERT ON report_approvals
-BEGIN
-    -- Reserve the next event slot on the completed draft action. Its attempt count stays unchanged.
-    INSERT INTO workflow_events (
-        verification_id, action_id, event_type, attempt, actor, role, created_at, outcome, output_ref
-    )
-    SELECT r.verification_id, r.action_id, 'REPORT_APPROVED',
-           coalesce((SELECT max(e.attempt) FROM workflow_events e WHERE e.action_id = r.action_id), 0) + 1,
-           NEW.reviewer, NEW.role, NEW.approved_at, 'DONE', r.output_ref
-    FROM report_versions r WHERE r.report_id = NEW.report_id AND r.version = NEW.version;
-    SELECT CASE WHEN changes() != 1 THEN RAISE(ABORT, 'report approval event was not recorded') END;
-END;
+""" + workflow.APPROVAL_EVENT + """
 CREATE TABLE IF NOT EXISTS report_revision_requests (
     report_id TEXT NOT NULL,
     parent_version INTEGER NOT NULL,
@@ -474,17 +463,7 @@ BEFORE INSERT ON supplier_communications
 WHEN EXISTS (SELECT 1 FROM supplier_communications c WHERE c.report_id = NEW.report_id
              AND c.version = NEW.version AND c.event_type = NEW.event_type)
 BEGIN SELECT RAISE(ABORT, 'supplier communication is already recorded'); END;
-CREATE TRIGGER IF NOT EXISTS supplier_communication_records_event
-AFTER INSERT ON supplier_communications
-BEGIN
-    INSERT INTO workflow_events
-        (verification_id, action_id, event_type, attempt, actor, role, created_at, outcome, output_ref)
-    SELECT r.verification_id, r.action_id, NEW.event_type,
-           coalesce((SELECT max(e.attempt) FROM workflow_events e WHERE e.action_id = r.action_id), 0) + 1,
-           NEW.reviewer, NEW.role, NEW.created_at, 'DONE', coalesce(NEW.output_ref, r.output_ref)
-    FROM report_versions r WHERE r.report_id = NEW.report_id AND r.version = NEW.version;
-    SELECT CASE WHEN changes() != 1 THEN RAISE(ABORT, 'supplier communication event was not recorded') END;
-END;
+""" + workflow.COMMUNICATION_EVENT + """
 COMMIT;
 """
 
@@ -511,9 +490,13 @@ def connect(db_path: Path) -> sqlite3.Connection:
         con.row_factory = sqlite3.Row
         con.executescript(SCHEMA)
         if is_workstation_db(db_path):
-            con.executescript(ACTION_SCHEMA)
+            needs_workflow_migration = not workflow.installed(con)
+            if needs_workflow_migration:
+                con.executescript(ACTION_SCHEMA)
             _upgrade_workflow_event_roles(con)
-            con.executescript(WORKFLOW_SCHEMA)
+            if needs_workflow_migration:
+                con.executescript(WORKFLOW_SCHEMA)
+                workflow.migrate(con)
     except Exception:
         con.close()
         raise
@@ -537,6 +520,10 @@ def _upgrade_workflow_event_roles(con: sqlite3.Connection) -> None:
                    AND type IN ('trigger', 'index') AND sql IS NOT NULL"""
             ).fetchall()
             con.execute("CREATE TABLE workflow_events_upgrade (" + WORKFLOW_EVENT_COLUMNS + ")")
+            columns = {row["name"] for row in con.execute("PRAGMA table_info(workflow_events)")}
+            for column in workflow.EVENT_COLUMNS:
+                if column in columns:
+                    con.execute(f"ALTER TABLE workflow_events_upgrade ADD COLUMN {column} TEXT")
             con.execute("INSERT INTO workflow_events_upgrade SELECT * FROM workflow_events")
             con.execute("DROP TABLE workflow_events")
             con.execute("ALTER TABLE workflow_events_upgrade RENAME TO workflow_events")
@@ -639,12 +626,18 @@ class RecommendationWriter:
         audit_path = self.audit_dir / f"{vid}.json"
         record = audit_record(run, vid) | (extra or {})
         audit_path.write_text(json.dumps(record, indent=1, default=str))
-        with connect(self.db_path) as con:
+        with closing(connect(self.db_path)) as con, con:
+            values = {
+                "id": vid, "package_id": run.package_id, "path": run.path, "created_at": _now(),
+                "run_status": run.status.value, "recommendation": record["recommendation"],
+                "recommendation_json": run.recommendation.model_dump_json() if run.recommendation else None,
+                "audit_path": str(audit_path),
+            }
+            if is_workstation_db(self.db_path) and run.status == RunStatus.FINISHED and record["recommendation"]:
+                values["workflow_status"] = workflow.PENDING
             con.execute(
-                "INSERT INTO verifications (id, package_id, path, created_at, run_status, recommendation, "
-                "recommendation_json, audit_path) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (vid, run.package_id, run.path, _now(), run.status.value, record["recommendation"],
-                 run.recommendation.model_dump_json() if run.recommendation else None, str(audit_path)),
+                f"INSERT INTO verifications ({', '.join(values)}) VALUES ({', '.join('?' for _ in values)})",
+                tuple(values.values()),
             )
         return vid
 
@@ -673,13 +666,14 @@ def approve(db_path: Path, verification_id: str, decision: Decision, reviewer: s
     - decision is APPROVED but the verification has flags (Supervised Meeting 5: managers must
       comment when confirming a flagged item, to create an auditable justification)
 
-    An explicit simulated manager role opts into the workstation workflow.
+    Workstation decisions require an explicit simulated manager role.
     """
     if not (reviewer or "").strip():
         raise ValueError("reviewer identity is required")
     if decision == Decision.OVERRIDDEN and not (override_reason or "").strip():
         raise ValueError("an override needs a written reason")
-    if workflow_role is not None and (workflow_role != "manager" or not is_workstation_db(db_path)):
+    workstation = is_workstation_db(db_path)
+    if (workstation or workflow_role is not None) and (workflow_role != "manager" or not workstation):
         raise ValueError("the workstation workflow requires a simulated manager")
     if payment_confirmation is not None and (workflow_role != "manager" or decision != Decision.APPROVED):
         raise ValueError("payment confirmation requires a workstation approval")
@@ -698,6 +692,8 @@ def approve(db_path: Path, verification_id: str, decision: Decision, reviewer: s
         rec_label = row["recommendation"] or ""
         if workflow_role is not None and (row["run_status"] != RunStatus.FINISHED or not rec_label):
             raise ValueError("the workflow requires a successful verification with a recommendation")
+        if workstation:
+            workflow.require(con, verification_id, workflow.PENDING)
         is_flagged = rec_label and rec_label != "NO_DISCREPANCY"
         if decision == Decision.APPROVED and is_flagged and not (override_reason or "").strip():
             raise ValueError(
@@ -711,8 +707,14 @@ def approve(db_path: Path, verification_id: str, decision: Decision, reviewer: s
             con.execute("INSERT INTO workflow_signoffs VALUES (?, ?)", (verification_id, workflow_role))
             if payment_confirmation is not None:
                 save_payment_confirmation(con, verification_id, payment_confirmation)
-            for action_type in DECISION_ACTIONS[md.decision]:
-                create_action(con, verification_id, action_type)
+            action_ids = [create_action(con, verification_id, kind) for kind in DECISION_ACTIONS[md.decision]]
+            workflow.record_event(
+                con, verification_id=verification_id, action_id=action_ids[0], event_type="DECISION_RECORDED",
+                actor=md.reviewer, role=workflow_role, timestamp=md.timestamp.isoformat(),
+                previous_status=workflow.PENDING, new_status=workflow.DECISION_STATUS[md.decision],
+                reason=(md.override_reason or "").strip() or f"Manager recorded {md.decision.value}",
+                operation_ref=f"decisions:{verification_id}",
+            )
     audit_path = Path(row["audit_path"])
     record = json.loads(audit_path.read_text())
     record["review_state"] = ReviewState.REVIEWED.value

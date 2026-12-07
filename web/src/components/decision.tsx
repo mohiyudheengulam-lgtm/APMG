@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { api } from "@/lib/api";
+import { when } from "@/lib/format";
+import { api, useApi, workflowLabels } from "@/lib/api";
 import { ReportReview } from "./report-review";
 import { useWorkflowRole } from "./shell";
 
@@ -20,7 +21,14 @@ const actionNames: Record<string, string> = {
 };
 type Outcome = { id: string; type: string; status: string; attempt_count: number; retryable: boolean; error: string | null;
   ledger: { outcome: string; amount: string | null; currency: string | null } | null };
+type Event = {
+  action_id: string; attempt: number; event_type: string; actor: string; role: string;
+  created_at: string; previous_status: string | null; new_status: string | null;
+  reason: string | null; error: string | null;
+};
 type Workflow = {
+  status: string | null;
+  report: { revision_pending: boolean; eligible: boolean; export: object | null; recipient: object | null } | null;
   decision: Decision | null; reviewer: string | null; reason: string | null; flagged: boolean;
   decision_eligible: boolean; needs_confirmation: boolean; actions: Outcome[];
 };
@@ -41,6 +49,8 @@ export function DecisionForm({ id, source, onDone }: Props) {
 
 function WorkflowPanel({ id, role, onDone }: { id: string; role: string; onDone: () => void }) {
   const base = `/api/verifications/${encodeURIComponent(id)}`;
+  const readUrl = `/api/workflows/${encodeURIComponent(id)}`;
+  const history = useApi<Event[]>(readUrl + "/history");
   const [workflow, setWorkflow] = useState<Workflow>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -53,12 +63,12 @@ function WorkflowPanel({ id, role, onDone }: { id: string; role: string; onDone:
 
   useEffect(() => {
     let active = true;
-    api<Workflow>(base + "/actions").then(
+    api<Workflow>(readUrl).then(
       (stored) => { if (active) { setWorkflow(stored); setError(""); } },
       () => { if (active) setError("Could not load the stored decision and actions."); },
     );
     return () => { active = false; };
-  }, [base, refresh]);
+  }, [readUrl, refresh]);
 
   async function submit(path: string, fields: Record<string, unknown> = {}) {
     if (busy) return;
@@ -66,22 +76,24 @@ function WorkflowPanel({ id, role, onDone }: { id: string; role: string; onDone:
     setError("");
 
     try {
-      const result = await api<Workflow>(base + path, {
+      await api(base + path, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ reviewer: reviewer.trim(), role, ...fields }),
       });
-      setWorkflow(result);
-      if (result.decision) onDone();
+      setWorkflow(await api<Workflow>(readUrl));
+      onDone();
     } catch (e) {
       let requestError = e instanceof Error ? e.message : "The request was interrupted.";
       try {
-        setWorkflow(await api<Workflow>(base + "/actions"));
+        setWorkflow(await api<Workflow>(readUrl));
+        onDone();
       } catch {
         setWorkflow(undefined);
         requestError += " Refresh the stored state before submitting again.";
       }
       setError(requestError);
     } finally {
+      history.reload();
       setBusy(false);
     }
   }
@@ -89,6 +101,11 @@ function WorkflowPanel({ id, role, onDone }: { id: string; role: string; onDone:
   if (!workflow) return <div className="text-sm text-ink-2" role="status">{error || "Loading stored decision…"}
     {error && <button className="ml-2 underline" onClick={() => setRefresh(refresh + 1)}>Refresh state</button>}
   </div>;
+
+  function refreshStored() {
+    setRefresh((value) => value + 1);
+    history.reload();
+  }
 
   const deciding = workflow.decision_eligible;
   const needsPayment = (deciding && decision === "APPROVED") || workflow.needs_confirmation;
@@ -100,6 +117,24 @@ function WorkflowPanel({ id, role, onDone }: { id: string; role: string; onDone:
   const paymentBody = { ...payment, confirmed };
 
   return <section className="space-y-3 rounded-xl border border-line bg-surface p-4 text-sm">
+    <div>
+      <h3 className="font-semibold">{workflowLabels[workflow.status ?? "unset"]}</h3>
+      <p>{nextAction(workflow, role)}</p>
+    </div>
+    <details>
+      <summary className="cursor-pointer font-semibold">Workflow history</summary>
+      {history.error && <p role="alert">{history.error}</p>}
+      {history.loading && <p>Loading history…</p>}
+      {history.data?.length === 0 && <p>No workflow events recorded.</p>}
+      <ol className="mt-2 space-y-2">
+        {history.data?.map((event) => <li key={event.action_id + ":" + event.attempt} className="border-l border-line pl-3">
+          <p>{event.event_type.replaceAll("_", " ").toLowerCase()} · {event.actor} ({event.role}) · {when(event.created_at)}</p>
+          {event.new_status && <p>{workflowLabels[event.previous_status ?? "unset"]} → {workflowLabels[event.new_status]}</p>}
+          {event.reason && <p>{event.reason}</p>}
+          {event.error && <p className="text-bad">{event.error}</p>}
+        </li>)}
+      </ol>
+    </details>
     {workflow.decision && <div>
       <h3 className="font-semibold">Recorded decision</h3>
       <p>{workflow.decision} by {workflow.reviewer}</p>
@@ -118,7 +153,7 @@ function WorkflowPanel({ id, role, onDone }: { id: string; role: string; onDone:
       </div>)}
     </div>}
     {workflow.actions.some((action) => action.type === "DRAFT_DISCREPANCY_REPORT" && action.status === "DONE") &&
-      <ReportReview base={base} role={role} reviewer={reviewer} setReviewer={setReviewer} />}
+      <ReportReview base={base} role={role} reviewer={reviewer} setReviewer={setReviewer} workflowStatus={workflow.status} onWorkflowChanged={refreshStored} />}
     {workflow.decision && !workflow.actions.length && <p>No downstream actions were recorded for this decision.</p>}
     {!workflow.decision && !deciding && <p>This verification is ineligible for a financial decision.</p>}
     {role === "procurement" && <p>Procurement can upload documents, run verification and inspect evidence and outcomes. Financial decisions, payment confirmation and retries require a manager.</p>}
@@ -155,4 +190,36 @@ function WorkflowPanel({ id, role, onDone }: { id: string; role: string; onDone:
     {busy && <p role="status">Saving and checking stored outcomes…</p>}
     {error && <p role="alert" className="text-bad">{error}</p>}
   </section>;
+}
+
+function nextAction(workflow: Workflow, role: string) {
+  if (workflow.actions.some((action) => action.retryable)) {
+    if (role !== "manager") return "Waiting for a manager to complete the outstanding action.";
+    if (workflow.needs_confirmation) return "Confirm the payment details, then retry local authorization.";
+    return "Review the outstanding action below and retry when ready.";
+  }
+  switch (workflow.status) {
+    case "PENDING_MANAGER_REVIEW":
+      return role === "manager" ? "Review the evidence and record a decision." : "Waiting for a manager decision.";
+    case "REPORT_DRAFT_PENDING":
+      return workflow.report?.revision_pending
+        ? role === "manager" ? "Prepare or publish the requested revision." : "A procurement reviewer can prepare the revision."
+        : "Review the recorded draft and payment block outcomes.";
+    case "REPORT_AWAITING_APPROVAL":
+      return role === "manager" ? "Preview and approve the current report, or request a revision." : "Waiting for manager report review.";
+    case "REPORT_APPROVED_AWAITING_DISPATCH":
+      if (!workflow.report?.eligible) return "Review supplier communication eligibility.";
+      if (!role) return "Select Manager or Procurement to handle supplier communication.";
+      if (!workflow.report.recipient) return "Confirm the supplier email address.";
+      if (!workflow.report.export) return "Export the local email draft.";
+      return "Send the draft externally, then record dispatch here. Export alone does not send email.";
+    case "RESOLVED":
+      return "The local ledger records authorization. No payment was made by the workstation.";
+    case "AWAITING_CORRECTED_INVOICE":
+      return "Supplier dispatch was confirmed. This workflow ends here.";
+    case "INTERNAL_REVIEW":
+      return "Review the invoice internally.";
+    default:
+      return "Review the stored evidence and decision.";
+  }
 }

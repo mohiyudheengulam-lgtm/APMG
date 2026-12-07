@@ -75,6 +75,7 @@ export function ReportRevision({ base, target, role, reviewer, setReviewer, pend
         onReportChanged();
       }
     } catch (error) {
+      if (operation !== "proposal") onReportChanged();
       setFailure(error instanceof Error ? error.message : "The revision request was interrupted.");
       if (pending) {
         setSaved(undefined);

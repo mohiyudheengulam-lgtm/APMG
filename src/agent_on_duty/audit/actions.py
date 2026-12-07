@@ -7,7 +7,7 @@ from contextlib import closing
 from pathlib import Path
 
 from agent_on_duty.agent.react import RunStatus
-from agent_on_duty.audit import reports, store
+from agent_on_duty.audit import reports, store, workflow
 from agent_on_duty.audit.store import PaymentConfirmation
 from agent_on_duty.schemas import Decision, ManagerDecision, ReviewState
 
@@ -70,7 +70,7 @@ def _write_ledger(con, decision, action):
     values = (None,) * 7
     if action["action_type"] == "AUTHORIZE_PAYMENT":
         values = _authorization_values(con, decision)
-    con.execute(
+    result = con.execute(
         """INSERT INTO payment_ledger (
             action_id, verification_id, package_id, decision, outcome, reviewer, role, justification,
             supplier, invoice_number, supplier_key, invoice_key, amount, currency, confirmation_json, created_at
@@ -79,6 +79,8 @@ def _write_ledger(con, decision, action):
          LEDGER_OUTCOMES[action["action_type"]], decision["reviewer"], decision["role"], decision["override_reason"],
          *values, now),
     )
+    if result.rowcount != 1:
+        raise sqlite3.IntegrityError("payment ledger outcome was not recorded")
 
 
 def decide_and_run(
@@ -155,6 +157,7 @@ def confirm_missing_payment(db_path: Path, confirmation: PaymentConfirmation) ->
             raise ValueError("no open authorization action")
         if not _identity_key(confirmation.supplier) or not _identity_key(confirmation.invoice_number):
             raise ValueError("confirmed identifiers are ambiguous")
+        workflow.require(con, confirmation.verification_id, workflow.AUTHORIZATION_PENDING)
         store.save_payment_confirmation(con, confirmation.verification_id, confirmation)
 
 
@@ -194,6 +197,11 @@ def retry_action(db_path: Path, verification_id: str, action_id: str, *, reviewe
 def _run_ledger_action(con, decision, action, actor):
     if action["action_type"] not in store.DECISION_ACTIONS[Decision(decision["decision"])]:
         raise ValueError("action conflicts with the recorded decision")
+    workflow.require(con, decision["verification_id"], {
+        "AUTHORIZE_PAYMENT": workflow.AUTHORIZATION_PENDING,
+        "BLOCK_PAYMENT": workflow.DRAFT_PENDING,
+        "HOLD_PAYMENT": workflow.INTERNAL_REVIEW,
+    }[action["action_type"]])
     error = output_ref = None
     status = "DONE"
     con.execute("SAVEPOINT ledger_action")
@@ -213,6 +221,7 @@ def _run_ledger_action(con, decision, action, actor):
 def _run_report_action(con, db_path, decision, action, actor):
     if decision["decision"] != Decision.REJECTED:
         raise ValueError("action conflicts with the recorded decision")
+    workflow.require(con, decision["verification_id"], workflow.DRAFT_PENDING)
     try:
         if decision["run_status"] != RunStatus.FINISHED or not decision["recommendation"]:
             raise reports.ReportError(VERIFICATION_INELIGIBLE)
@@ -225,10 +234,24 @@ def _run_report_action(con, db_path, decision, action, actor):
 
 def _record_attempt(con, decision, action, actor, status, error, output_ref):
     store.record_action_outcome(con, action["id"], status, error=error, output_ref=output_ref)
-    con.execute(
-        """INSERT INTO workflow_events (
-            verification_id, action_id, event_type, attempt, actor, role, created_at, outcome, error, output_ref
-        ) VALUES (?, ?, 'ACTION_OUTCOME', ?, ?, ?, ?, ?, ?, ?)""",
-        (decision["verification_id"], action["id"], action["attempt_count"] + 1, actor,
-         decision["role"], store._now(), status, error, output_ref),
+    verification_id = decision["verification_id"]
+    kind = action["action_type"]
+    transition = {}
+    if status == "DONE" and kind == "AUTHORIZE_PAYMENT":
+        transition = dict(previous_status=workflow.AUTHORIZATION_PENDING, new_status=workflow.RESOLVED,
+                          reason="Unique local payment authorization recorded")
+    elif status == "DONE" and decision["decision"] == Decision.REJECTED:
+        open_revision = con.execute(
+            """SELECT 1 FROM report_revision_requests q JOIN report_versions r
+               ON r.report_id = q.report_id AND r.version = q.parent_version
+               WHERE r.verification_id = ? AND q.published_proposal_id IS NULL""", (verification_id,),
+        ).fetchone()
+        if open_revision is None and workflow.rejection_actions_done(con, verification_id):
+            transition = dict(previous_status=workflow.DRAFT_PENDING, new_status=workflow.AWAITING_APPROVAL,
+                              reason="Payment block and initial report draft completed")
+    workflow.record_event(
+        con, verification_id=verification_id, action_id=action["id"], event_type="ACTION_OUTCOME",
+        actor=actor, role=decision["role"], timestamp=store._now(), outcome=status, error=error,
+        output_ref=output_ref, operation_ref=f"actions:{action['id']}:{action['attempt_count'] + 1}",
+        **transition,
     )

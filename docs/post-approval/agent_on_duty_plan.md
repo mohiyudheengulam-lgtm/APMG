@@ -68,7 +68,7 @@ See the progress log for current task status. IDs are permanent. Dependencies in
 
 ## Milestone exit criteria
 
-M1 requires documented baseline and policies plus the A05 runtime baseline. M2 requires durable local actions. M3 requires approved report export and recorded manual dispatch. A20 verified this exit criterion through a synthetic local lifecycle with a separate simulated dispatch attestation. See the [progress log](agent_on_duty_progress.md) for results. M4 requires persistent verification status and workflow history. M5 is deferred. M6 requires regression evidence, demo and review-ready PR.
+M1 requires documented baseline and policies plus the A05 runtime baseline. M2 requires durable local actions. M3 requires approved report export and recorded manual dispatch. A20 verified this exit criterion through a synthetic local lifecycle with a separate simulated dispatch attestation. See the [progress log](agent_on_duty_progress.md) for results. M4 requires persistent verification status and workflow history. A26 verified both through the full backend regression and a connected browser lifecycle. See the [A26 evidence](agent_on_duty_progress.md#2026-12-07--a26-and-m4-exit-verification). M5 is deferred. M6 requires regression evidence, demo and review-ready PR.
 
 ## Evaluation protocol
 

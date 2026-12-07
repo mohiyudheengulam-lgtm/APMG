@@ -16,7 +16,7 @@ export function useWorkflowRole() {
 const NAV = [
   { href: "/", label: "Overview", icon: BarChart3 },
   { href: "/verify", label: "Verify", icon: PlayCircle },
-  { href: "/verifications", label: "Evidence", icon: ScanSearch },
+  { href: "/verifications", label: "Workflows & evidence", icon: ScanSearch },
   { href: "/approvals", label: "Approvals", icon: CheckSquare },
   { href: "/contracts", label: "Contracts", icon: FileSignature },
   { href: "/benchmark", label: "Benchmark", icon: FlaskConical },
