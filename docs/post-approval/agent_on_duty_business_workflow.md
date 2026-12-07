@@ -1,6 +1,6 @@
 # Agent on Duty — Business workflow and architecture reference
 
-**Version:** 1.5 | **Updated:** 2026-12-06 | **Status:** MVP design based on December 6 team feedback. See the progress log for historical proposals and implementation evidence.
+**Version:** 2.0 | **Updated:** 2026-12-07 | **Status:** Local report review, revisions, supplier email draft export and manual dispatch confirmation implemented.
 
 ## 1. Scope and existing integration
 
@@ -16,8 +16,8 @@ Use a manager/procurement role picker and a required reviewer name. Both are sim
 | --- | --- | --- |
 | Authorize, reject or override invoice | Yes | |
 | Confirm payment identity, amount and currency | Yes | |
-| Approve exact report version and hash or request changes | Yes | |
-| View workstation workflow; submit evidence or prepare report edits | Yes | Yes |
+| Approve exact report version and hash or request and publish revisions | Yes | |
+| View workstation workflow, submit evidence or prepare proposed report edits | Yes | Yes |
 | Confirm recipient, export approved artifacts and confirm actual dispatch | Yes | Yes |
 | Retry a failed or interrupted post-decision action | Yes | |
 
@@ -40,7 +40,8 @@ Use additive changes to the workstation SQLite schema. Keep legacy verification 
 | Existing verification/workflow and decision | Hold workflow status on the existing record. Keep the existing unique final decision per verification, with reviewer, selected role, time and rationale. |
 | Actions | Persist a unique key based on verification/decision and action kind, status, attempts, timestamps, output and error. |
 | Local ledger | Store authorization, block or hold outcomes with unique action key, confirmed invoice identity and payment evidence as applicable. |
-| Report versions | Store immutable version, hash, output reference and decision provenance. Approval records exact hash/version, selected manager role, reviewer and timestamp. |
+| Report versions and approvals | An immutable version records the hash, output reference and original rejection provenance. The approval links to that version and records its exact hash, the selected manager role, reviewer and timestamp. |
+| Supplier communications | Preserve exact-version recipient confirmations, local email exports and human dispatch confirmations. Each record links its report hash, named actor, role and timestamp to the append-only workflow history. |
 | workflow_events | One append-only table for transitions, confirmation, action, report and dispatch history. Store verification ID, event type, actor and role where applicable, time, reason, previous/new state when applicable and related output reference. Deduplicate retryable events. |
 
 Inside the decision transaction validate eligibility, persist the decision and status, and create pending action records. Execute actions immediately after commit from durable rows. A failed action retains its decision and records FAILED with a visible error. A controlled human retry may recover a failed action or pending action interrupted before completion. There is no background worker, automatic scheduler or claim timeout for downstream actions.
@@ -51,7 +52,7 @@ For authorization, also check a verified supplier/invoice identity across workst
 
 ### A08–A10 service integration
 
-The workstation service takes an explicit simulated manager role and reviewer name. It records the decision and pending intents before executing supported actions from SQLite. The workstation API uses this service for financial writes. Legacy Streamlit shows review information and directs managers to the web workstation for financial controls. Reject decisions save a draft intent that stays PENDING until M3 supplies a report handler. Override decisions produce a local hold for internal review. M4 supplies the workflow status transitions.
+The workstation service takes an explicit simulated manager role and reviewer name. It records the decision and pending intents before executing supported actions from SQLite. The workstation API uses this service for financial writes. Legacy Streamlit shows review information and directs managers to the web workstation for financial controls. A rejection creates separate payment block and draft intents. The runner commits the block attempt first and records the draft attempt in a separate transaction. Override decisions produce a local hold for internal review. M4 supplies the workflow status transitions.
 
 Every local payment authorization requires a manager confirmation tied to that verification. The confirmation supplies the supplier identifier, invoice number, exact decimal payable amount, currency and an evidence reference. The ledger records the confirming actor, role and time separately from the original audit trace and sign-off. The store compares normalized confirmed supplier and invoice identifiers within the workstation. A match with an existing authorization fails closed, including when amount or currency conflicts. The comparison can miss supplier aliases or differently identified invoices, and can group identifiers that differ only by punctuation. A manager must review conflicts. The evidence reference is part of the demo confirmation contract and does not provide independent validation of a source document.
 
@@ -59,7 +60,7 @@ SQLite is authoritative for the decision, action outcomes and local ledger. The 
 
 ### A11 manual recovery
 
-A named, self-declared manager can retry one failed or pending ledger action by its verification and action IDs. A pending action can be recovered as soon as the decision commits. SQLite serializes the first execution and any recovery request. A completed action returns its stored result, including after a lost response. Report drafting stays pending until M3 provides a handler. The retrying reviewer appears in the attempt event. The decision and ledger retain the original sign-off.
+A named, self-declared manager can retry one failed or pending ledger or draft action by its verification and action IDs. A pending action can be recovered as soon as the decision commits. SQLite serializes the first execution and any recovery request. A completed draft returns its stored result after checking the canonical PDF against its recorded hash. The retrying reviewer appears in the attempt event. The decision, ledger and report version retain the original sign-off.
 
 For an approval submitted through `decide_and_run()`, SQLite saves the supplied manager payment confirmation in the same transaction as the decision and action. This captures the original amount, currency, identifiers, evidence, actor and confirmation time even when JSON projection or execution is interrupted. The lower-level first-run interface can also record the first supplied confirmation during execution. Manual retry accepts only the target IDs, reviewer and role.
 
@@ -73,13 +74,69 @@ Next.js offers a self-declared Manager or Procurement role. Managers can approve
 
 The API requires the manager role and a reviewer name for decision, first confirmation and retry requests. It checks workstation scope and action ownership. Procurement can upload documents, verify packages, inspect evidence and view outcomes. M3 and M4 introduce the agreed procurement operations for report drafts, supplier communication, approved exports, manual dispatch and permitted case management.
 
-The Approvals page links to recorded outcomes. Verification detail shows the committed decision, action status, attempt count, applicable ledger outcome and display-safe errors. If a submission response fails, the interface reads the stored state again. A manager can enter missing first-time confirmation and retry a supported action. Report draft actions stay pending until M3 supplies a handler.
+The Approvals page links to recorded outcomes. Verification detail shows the committed decision, action status, attempt count, applicable ledger outcome and display-safe errors. If a submission response fails, the interface reads the stored state again. A manager can enter missing first-time confirmation and retry an eligible action. The action panel shows the persisted draft state and any artifact integrity error.
 
 ## 4. Report, export and dispatch
 
-Render deterministic PDFs with existing PyMuPDF from stored findings and available original evidence. Include expected and actual values, source references and known impact. Label missing data and omit internal traces or unrelated confidential content. Use the standard Python email module for local .eml with the approved PDF attached. No new dependencies are required by the design.
+### A14 field mapping
 
-A separate manager operation approves the current exact version and hash. An edit creates a new version, retains the previous version and approval in history, and requires fresh approval. Recheck version, hash and current approval at export and dispatch confirmation. Human recipient confirmation precedes .eml export. Export creates a local artifact and event. A human separately confirms actual external dispatch against that report version and hash. Timestamp and record reviewer, role and dispatch reference where supplied.
+| Draft field | Stored evidence and display rule |
+| --- | --- |
+| Report reference, version and draft label | Stable reference derived from the durable draft action ID. The initial version is 1. Every page states that the draft is pending approval for distribution. |
+| Discrepancy type and item | One section per saved finding in original order. The flag supplies the heading and `item_no` supplies the item identifier. |
+| Expected, actual and discrepancy impact | `expected`, `actual` and `amount` are carried through as decimal text. Zero and trailing precision are preserved. Missing values read “Not recorded.” Currency is labelled unverified. Each impact belongs to its finding. |
+| Source references | Every saved `evidence` reference contributes its document label and recorded page, in order. References come from the stored recommendation. |
+| Supplier identifier, invoice number and purchase order number | “Unverified in saved evidence.” The current saved recommendation and rejection records do not pin independently verified values for these fields. Filenames, package labels and defaults provide no identity confirmation. |
+
+The draft is projected from the saved recommendation linked to the committed rejection. The document omits calculation formulas, manager identity and rationale, audit traces and unrelated fields. The runner uses no live source PDFs. A malformed finding, unsafe label or unsupported glyph produces a visible failed action for the whole report. An empty recommendation produces a draft that says the saved recommendation recorded no findings.
+
+### A15 local artifact and recovery
+
+`results/app/reports/DR-<stable ID>-v1.pdf` is the canonical local artifact, relative to the configured workstation home. The built-in PyMuPDF font is embedded. The layout wraps long values and repeats the reference, page number and draft label. The PDF has no variable timestamps or generated document ID. The comparison of identical bytes applies to the tested PyMuPDF environment.
+
+Once a draft action exists, SQLite protects the recommendation fields used to render it. A write transaction serializes attempts. The runner stages and flushes complete PDF bytes beside the final path, then publishes atomically with an operation that refuses an existing file. If publication succeeded before a SQLite rollback or interruption, a retry renders the pinned evidence again and reuses the canonical file only when its hash matches. A conflict leaves the existing file intact. SQLite commits the immutable report version, action outcome and attempt event together. The version records the action and verification links, report ID, version, relative output reference, SHA-256 and original decision provenance. Completed actions retain their recorded outcome and flag missing or changed artifacts for local review. A failed or interrupted action can be retried by a named manager. A historical decision without a draft intent acquires no report during migration.
+
+### A16 exact-version report approval
+
+The workstation API exposes `GET /api/verifications/{vid}/report` for current report metadata and `POST /api/verifications/{vid}/report/approval` for manager sign-off. The write requires `report_id`, integer `version`, `sha256`, `reviewer` and `role`. Both operations check the canonical PDF against SQLite and return the exact version, hash, original rejection provenance and current approval details. A missing, stale or changed report fails the operation. The report approval is a separate record linked to the immutable report version. It leaves the original invoice decision, payment ledger and draft action attempts intact.
+
+The approval transaction acquires SQLite's write lock before reading the current version or checking the PDF. SQLite binds the approval to the current report version and hash and records one append-only `REPORT_APPROVED` event in the same transaction. The event uses the next slot on the completed draft action and leaves that action's attempt count intact. Repeated or concurrent requests for the same valid version return the first sign-off. The additive workstation migration preserves historical rows and creates no approvals automatically. A later version has its own approval key and the prior version's approval remains in history. Roles and reviewer names use the existing self-declared workstation model. The approval names a particular hash of the PDF bytes. Each subsequent operation using the artifact must check its bytes again because SQLite cannot lock out filesystem edits.
+
+### A17 workstation preview and approval
+
+The verification decision panel shows the current report version, approval state, approver and timestamp. Workstation readers can preview the PDF. The panel loads metadata from A16, then requests `GET /api/verifications/{vid}/report/preview` with that exact `report_id`, `version` and `sha256`. The backend checks workstation scope and the current report tuple, reads the canonical file, and hashes the same bytes it serves inline with caching disabled. The endpoint accepts report identifiers and derives the artifact location on the server.
+
+A named manager can submit the exact loaded version through the A16 approval endpoint. The interface disables approval until the PDF loads and disables the controls while saving. A failed approval clears the preview and reloads current metadata. This handles stale versions and uncertain responses. Generation failures stay visible in the action panel, and preview or integrity failures surface in the report panel. The inline preview uses the browser's PDF viewer.
+
+### A17 report revisions
+
+Sara approved six editable fields on December 7. These are supplier name, invoice number, PO number, currency, supplier-facing explanatory notes and requested corrective actions. The original findings, item identifiers, expected and actual values, monetary impacts, original source references and manager decisions stay immutable. Add explanatory or action text only when it is suitable for the supplier. Factual assertions require supporting document and page references from the pinned verification findings. The editor checks those references against the original evidence. The workstation stores the original citation coordinates and cannot independently verify the asserted fact against original PDF bytes. Revision processing uses those pinned coordinates and never opens current package documents. A fact can be cleared to unverified. If an assertion has no saved supporting citation, it stays unverified.
+
+A named manager requests a revision against the exact current version and hash and records a reason. A named manager or procurement editor can then save proposed edits. Each saved proposal records its parent version, editor, role, time, changed fields and citations. A newer proposal keeps its predecessors in history. Only a named manager can publish the latest proposal. Publication creates the next immutable PDF version and SHA-256, preserves previous files and approvals, and records the publisher and an audit event. The manager must preview and approve the new version separately.
+
+The workstation API exposes a revision read and separate request, proposal and publish operations beneath `/api/verifications/{vid}/report/revision`. SQLite serializes mutations and rejects stale versions or superseded proposals. Publishing reuses the staged, no-overwrite PDF writer. When publication places the file before a database rollback, the saved proposal is pinned by that file until a manager retries and the expected SHA-256 matches. A conflicting file stays intact for local review. Revision failures preserve the previous report, rejection and payment block.
+
+An open revision request disables fresh approval of its parent and makes the report ineligible for supplier communication, including when a prior approval is still in history. Communication operations check the exact report tuple inside their transaction. A successful `SUPPLIER_DISPATCH_CONFIRMED` workflow event for the verification closes requests, proposals and publication.
+
+### A18 local supplier email draft
+
+The report panel accepts a supplier email address that a named manager or procurement reviewer explicitly confirms. The workstation validates one plain ASCII email address, records the first confirmation against the current approved report version and hash, and preserves the confirming reviewer, role and time. The address comes from the human reviewer. A new report version requires a fresh confirmation. Recipient replacement and resending await a separate business policy.
+
+Either named role can export and download the local `.eml` after confirming the recipient. The backend checks the recorded payment block, current report version, approval, PDF bytes and hash, and the absence of a pending revision or confirmed dispatch. The standard email module writes a short supplier-facing message with the exact approved PDF attached. The message carries an unsent draft marker. The sender is supplied in the human's mail application. The workstation stores the email draft under `reports/DR-<stable ID>-v<version>.eml` within the workstation output directory, with its SHA-256, recipient and export provenance. Download uses a guarded in-app operation and serves the recorded bytes.
+
+Each version has one canonical export. The writer stages the file without overwriting an existing artifact. When file publication precedes a database rollback, a retry verifies the expected bytes and adopts the matching file. A missing or changed recorded file blocks download and confirmation. Export records a local artifact and audit event while leaving invoice, payment and workflow status records intact.
+
+### A19 manual external dispatch confirmation
+
+The reviewer uses their mail application to send the draft. A named manager or procurement reviewer then explicitly attests to actual external dispatch against the confirmed recipient and recorded export. The panel collects an optional dispatch reference. The backend rechecks the approved current PDF, recipient and exact email draft hash, then saves the actor, role, time, report version and hash, recipient, export identity and reference in the same SQLite transaction as the append-only dispatch event. An exact repeated confirmation returns the recorded result. The event closes revision and communication writes for that verification. The record is a human attestation of sending. Delivery is outside its scope.
+
+The workstation migration preserves the existing workflow event rows, keys and audit protections. It allows procurement on the three supplier communication event types. M4 owns controlled workflow status transitions.
+
+### A20 local lifecycle evaluation
+
+M3 is verified for the local workflow. A connected synthetic verification progressed through rejection, payment block and automatic PDF generation, revision and fresh approval, confirmed recipient, local email export with the exact approved PDF, and separate simulated dispatch confirmation. Both PDF versions and approvals remained available in history. Dispatch prevented further revisions. The full backend regression passed 180 tests in 189.47 seconds, and all four connected Chrome checkpoints passed. The [progress log](agent_on_duty_progress.md) records exact commands, supporting cases and the frontend build match.
+
+The test used local artifacts and exercised the attestation control without sending email. Reviewer identities remain self-declared. The first confirmed recipient is fixed per report version. Recipient replacement and resending remain unresolved outside A20.
 
 ## 5. Controlled workflow transitions
 

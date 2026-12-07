@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { ReportReview } from "./report-review";
 import { useWorkflowRole } from "./shell";
 
 const choices = {
@@ -111,12 +112,13 @@ function WorkflowPanel({ id, role, onDone }: { id: string; role: string; onDone:
         {a.ledger && <p>Ledger · {a.ledger.outcome.replaceAll("_", " ").toLowerCase()}
           {a.ledger.amount && ` · ${a.ledger.amount} ${a.ledger.currency}`}</p>}
         {a.error && <p className="mt-1 text-bad">{a.error}</p>}
-        {a.type === "DRAFT_DISCREPANCY_REPORT" && <p className="text-ink-2">Report generation is pending until the report service is available.</p>}
         {role === "manager" && a.retryable && <button className="mt-2 text-link underline disabled:opacity-50"
           disabled={busy || !reviewer.trim() || (workflow.needs_confirmation && a.type === "AUTHORIZE_PAYMENT")}
           onClick={() => submit(`/actions/${encodeURIComponent(a.id)}/retry`)}>Retry {actionNames[a.type]?.toLowerCase() ?? "action"}</button>}
       </div>)}
     </div>}
+    {workflow.actions.some((action) => action.type === "DRAFT_DISCREPANCY_REPORT" && action.status === "DONE") &&
+      <ReportReview base={base} role={role} reviewer={reviewer} setReviewer={setReviewer} />}
     {workflow.decision && !workflow.actions.length && <p>No downstream actions were recorded for this decision.</p>}
     {!workflow.decision && !deciding && <p>This verification is ineligible for a financial decision.</p>}
     {role === "procurement" && <p>Procurement can upload documents, run verification and inspect evidence and outcomes. Financial decisions, payment confirmation and retries require a manager.</p>}

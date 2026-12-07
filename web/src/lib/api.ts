@@ -143,7 +143,7 @@ export type Job = {
   created_at: string;
 };
 
-export async function api<T>(url: string, init?: RequestInit): Promise<T> {
+export async function apiResponse(url: string, init?: RequestInit): Promise<Response> {
   const res = await fetch(url, { cache: "no-store", ...init });
   if (!res.ok) {
     let detail = res.statusText;
@@ -152,7 +152,11 @@ export async function api<T>(url: string, init?: RequestInit): Promise<T> {
     } catch {}
     throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
   }
-  return res.json() as Promise<T>;
+  return res;
+}
+
+export async function api<T>(url: string, init?: RequestInit): Promise<T> {
+  return (await apiResponse(url, init)).json() as Promise<T>;
 }
 
 /** Fetch + optional polling. `url` null skips. */

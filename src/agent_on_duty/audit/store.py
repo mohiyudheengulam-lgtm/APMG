@@ -140,6 +140,23 @@ class PaymentConfirmation(BaseModel):
     evidence: str = Field(min_length=1)
 
 
+WORKFLOW_EVENT_COLUMNS = """
+    verification_id TEXT NOT NULL REFERENCES verifications(id),
+    action_id TEXT NOT NULL REFERENCES actions(id),
+    event_type TEXT NOT NULL,
+    attempt INTEGER NOT NULL CHECK (attempt > 0),
+    actor TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role = 'manager' OR (
+        role = 'procurement' AND event_type IN
+        ('SUPPLIER_RECIPIENT_CONFIRMED', 'SUPPLIER_EMAIL_DRAFT_EXPORTED', 'SUPPLIER_DISPATCH_CONFIRMED')
+    )),
+    created_at TEXT NOT NULL,
+    outcome TEXT NOT NULL CHECK (outcome IN ('DONE', 'FAILED')),
+    error TEXT,
+    output_ref TEXT,
+    PRIMARY KEY (action_id, attempt)
+"""
+
 WORKFLOW_SCHEMA = """
 BEGIN;
 CREATE TABLE IF NOT EXISTS workflow_signoffs (
@@ -179,19 +196,7 @@ CREATE TABLE IF NOT EXISTS payment_ledger (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS one_authorization_per_invoice
 ON payment_ledger (supplier_key, invoice_key) WHERE outcome = 'PAYMENT_AUTHORIZED';
-CREATE TABLE IF NOT EXISTS workflow_events (
-    verification_id TEXT NOT NULL REFERENCES verifications(id),
-    action_id TEXT NOT NULL REFERENCES actions(id),
-    event_type TEXT NOT NULL,
-    attempt INTEGER NOT NULL CHECK (attempt > 0),
-    actor TEXT NOT NULL,
-    role TEXT NOT NULL CHECK (role = 'manager'),
-    created_at TEXT NOT NULL,
-    outcome TEXT NOT NULL CHECK (outcome IN ('DONE', 'FAILED')),
-    error TEXT,
-    output_ref TEXT,
-    PRIMARY KEY (action_id, attempt)
-);
+CREATE TABLE IF NOT EXISTS workflow_events (""" + WORKFLOW_EVENT_COLUMNS + """);
 CREATE TRIGGER IF NOT EXISTS workflow_events_no_update
 BEFORE UPDATE ON workflow_events
 BEGIN SELECT RAISE(ABORT, 'workflow events are append-only'); END;
@@ -202,6 +207,284 @@ CREATE TRIGGER IF NOT EXISTS workflow_events_no_replace
 BEFORE INSERT ON workflow_events
 WHEN EXISTS (SELECT 1 FROM workflow_events WHERE action_id = NEW.action_id AND attempt = NEW.attempt)
 BEGIN SELECT RAISE(ABORT, 'workflow event already recorded'); END;
+CREATE TABLE IF NOT EXISTS report_versions (
+    report_id TEXT NOT NULL,
+    version INTEGER NOT NULL CHECK (typeof(version) = 'integer' AND version > 0),
+    action_id TEXT NOT NULL REFERENCES actions(id),
+    verification_id TEXT NOT NULL REFERENCES verifications(id) REFERENCES decisions(verification_id),
+    output_ref TEXT NOT NULL UNIQUE,
+    sha256 TEXT NOT NULL CHECK (length(sha256) = 64 AND sha256 NOT GLOB '*[^0-9a-f]*'),
+    decision TEXT NOT NULL CHECK (decision = 'REJECTED'),
+    decision_reviewer TEXT NOT NULL,
+    decision_role TEXT NOT NULL CHECK (decision_role = 'manager'),
+    decision_timestamp TEXT NOT NULL,
+    PRIMARY KEY (report_id, version),
+    UNIQUE (verification_id, version),
+    UNIQUE (action_id, version)
+);
+CREATE TRIGGER IF NOT EXISTS report_version_requires_rejection
+BEFORE INSERT ON report_versions
+WHEN NOT EXISTS (
+    SELECT 1 FROM actions a JOIN decisions d ON d.verification_id = a.verification_id
+    JOIN workflow_signoffs s ON s.verification_id = a.verification_id
+    WHERE a.id = NEW.action_id AND a.verification_id = NEW.verification_id
+      AND a.action_type = 'DRAFT_DISCREPANCY_REPORT' AND d.decision = NEW.decision
+      AND d.reviewer = NEW.decision_reviewer AND d.timestamp = NEW.decision_timestamp
+      AND s.role = NEW.decision_role
+)
+BEGIN SELECT RAISE(ABORT, 'report version requires a matching rejection action'); END;
+CREATE TRIGGER IF NOT EXISTS report_versions_no_update
+BEFORE UPDATE ON report_versions
+BEGIN SELECT RAISE(ABORT, 'report versions are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS report_versions_no_delete
+BEFORE DELETE ON report_versions
+BEGIN SELECT RAISE(ABORT, 'report versions are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS report_versions_no_replace
+BEFORE INSERT ON report_versions
+WHEN EXISTS (
+    SELECT 1 FROM report_versions r
+    WHERE (r.version = NEW.version AND (r.verification_id = NEW.verification_id
+        OR r.action_id = NEW.action_id OR r.report_id = NEW.report_id))
+        OR r.output_ref = NEW.output_ref
+)
+BEGIN SELECT RAISE(ABORT, 'report version already recorded'); END;
+CREATE TRIGGER IF NOT EXISTS action_with_report_cannot_be_deleted
+BEFORE DELETE ON actions
+WHEN EXISTS (SELECT 1 FROM report_versions WHERE action_id = OLD.id)
+BEGIN SELECT RAISE(ABORT, 'action has a recorded report version'); END;
+CREATE TRIGGER IF NOT EXISTS report_recommendation_is_immutable
+BEFORE UPDATE OF package_id, recommendation_json, recommendation ON verifications
+WHEN (NEW.package_id IS NOT OLD.package_id OR NEW.recommendation_json IS NOT OLD.recommendation_json
+      OR NEW.recommendation IS NOT OLD.recommendation)
+  AND EXISTS (SELECT 1 FROM actions WHERE verification_id = OLD.id AND action_type = 'DRAFT_DISCREPANCY_REPORT')
+BEGIN SELECT RAISE(ABORT, 'report recommendation is immutable'); END;
+CREATE VIEW IF NOT EXISTS current_report_versions AS
+SELECT r.*, a.output_ref AS draft_ref
+FROM report_versions r
+JOIN actions a ON a.id = r.action_id AND a.verification_id = r.verification_id
+JOIN verifications v ON v.id = r.verification_id
+JOIN decisions d ON d.verification_id = r.verification_id
+JOIN workflow_signoffs s ON s.verification_id = r.verification_id
+WHERE a.action_type = 'DRAFT_DISCREPANCY_REPORT' AND a.status = 'DONE'
+  AND v.run_status = 'finished' AND v.review_state = 'REVIEWED'
+  AND d.decision = r.decision AND d.reviewer = r.decision_reviewer
+  AND d.timestamp = r.decision_timestamp AND s.role = r.decision_role
+  AND NOT EXISTS (
+      SELECT 1 FROM report_versions newer
+      WHERE newer.verification_id = r.verification_id AND newer.version > r.version
+  );
+CREATE TABLE IF NOT EXISTS report_approvals (
+    report_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    reviewer TEXT NOT NULL CHECK (length(trim(reviewer, char(9, 10, 11, 12, 13, 32))) > 0),
+    role TEXT NOT NULL CHECK (role = 'manager'),
+    approved_at TEXT NOT NULL CHECK (datetime(approved_at) IS NOT NULL),
+    PRIMARY KEY (report_id, version),
+    FOREIGN KEY (report_id, version) REFERENCES report_versions(report_id, version)
+);
+CREATE TRIGGER IF NOT EXISTS report_approval_requires_current_version
+BEFORE INSERT ON report_approvals
+WHEN NOT EXISTS (
+    SELECT 1 FROM current_report_versions r
+    WHERE r.report_id = NEW.report_id AND r.version = NEW.version AND r.sha256 = NEW.sha256
+)
+BEGIN SELECT RAISE(ABORT, 'approval requires the current report version and hash'); END;
+CREATE TRIGGER IF NOT EXISTS report_approvals_no_update
+BEFORE UPDATE ON report_approvals
+BEGIN SELECT RAISE(ABORT, 'report approvals are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS report_approvals_no_delete
+BEFORE DELETE ON report_approvals
+BEGIN SELECT RAISE(ABORT, 'report approvals are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS report_approvals_no_replace
+BEFORE INSERT ON report_approvals
+WHEN EXISTS (
+    SELECT 1 FROM report_approvals a WHERE a.report_id = NEW.report_id AND a.version = NEW.version
+)
+BEGIN SELECT RAISE(ABORT, 'report version already approved'); END;
+CREATE TRIGGER IF NOT EXISTS report_approval_event_requires_approval
+BEFORE INSERT ON workflow_events
+WHEN NEW.event_type = 'REPORT_APPROVED' AND (
+    NEW.outcome IS NOT 'DONE' OR NEW.error IS NOT NULL
+    OR EXISTS (
+        SELECT 1 FROM workflow_events e
+        WHERE e.event_type = 'REPORT_APPROVED' AND e.output_ref = NEW.output_ref
+    )
+    OR NOT EXISTS (
+        SELECT 1 FROM report_approvals p
+        JOIN report_versions r ON r.report_id = p.report_id AND r.version = p.version
+        WHERE r.action_id = NEW.action_id AND r.verification_id = NEW.verification_id
+          AND r.output_ref = NEW.output_ref AND p.reviewer = NEW.actor AND p.role = NEW.role
+          AND p.approved_at = NEW.created_at
+    )
+)
+BEGIN SELECT RAISE(ABORT, 'approval event requires a matching, unaudited approval'); END;
+CREATE TRIGGER IF NOT EXISTS report_approval_records_event
+AFTER INSERT ON report_approvals
+BEGIN
+    -- Reserve the next event slot on the completed draft action. Its attempt count stays unchanged.
+    INSERT INTO workflow_events (
+        verification_id, action_id, event_type, attempt, actor, role, created_at, outcome, output_ref
+    )
+    SELECT r.verification_id, r.action_id, 'REPORT_APPROVED',
+           coalesce((SELECT max(e.attempt) FROM workflow_events e WHERE e.action_id = r.action_id), 0) + 1,
+           NEW.reviewer, NEW.role, NEW.approved_at, 'DONE', r.output_ref
+    FROM report_versions r WHERE r.report_id = NEW.report_id AND r.version = NEW.version;
+    SELECT CASE WHEN changes() != 1 THEN RAISE(ABORT, 'report approval event was not recorded') END;
+END;
+CREATE TABLE IF NOT EXISTS report_revision_requests (
+    report_id TEXT NOT NULL,
+    parent_version INTEGER NOT NULL,
+    reason TEXT NOT NULL CHECK (length(trim(reason)) > 0),
+    requested_by TEXT NOT NULL CHECK (length(trim(requested_by)) > 0),
+    requested_at TEXT NOT NULL,
+    published_proposal_id INTEGER,
+    published_by TEXT,
+    published_at TEXT,
+    PRIMARY KEY (report_id, parent_version),
+    FOREIGN KEY (report_id, parent_version) REFERENCES report_versions(report_id, version),
+    CHECK ((published_proposal_id IS NULL AND published_by IS NULL AND published_at IS NULL)
+           OR (published_proposal_id IS NOT NULL AND published_by IS NOT NULL
+               AND length(trim(published_by)) > 0 AND published_at IS NOT NULL))
+);
+CREATE TABLE IF NOT EXISTS report_revision_proposals (
+    id INTEGER PRIMARY KEY,
+    report_id TEXT NOT NULL,
+    parent_version INTEGER NOT NULL,
+    editor TEXT NOT NULL CHECK (length(trim(editor)) > 0),
+    role TEXT NOT NULL CHECK (role IN ('manager', 'procurement')),
+    prepared_at TEXT NOT NULL,
+    changes_json TEXT NOT NULL CHECK (json_valid(changes_json)),
+    FOREIGN KEY (report_id, parent_version) REFERENCES report_revision_requests(report_id, parent_version)
+);
+CREATE INDEX IF NOT EXISTS report_revision_proposals_by_request
+ON report_revision_proposals (report_id, parent_version, id);
+CREATE TRIGGER IF NOT EXISTS report_revision_request_requires_current
+BEFORE INSERT ON report_revision_requests
+WHEN NEW.published_proposal_id IS NOT NULL OR EXISTS (
+    SELECT 1 FROM report_revision_requests q
+    WHERE q.report_id = NEW.report_id AND q.parent_version = NEW.parent_version
+) OR NOT EXISTS (
+    SELECT 1 FROM current_report_versions r
+    WHERE r.report_id = NEW.report_id AND r.version = NEW.parent_version
+      AND NOT EXISTS (SELECT 1 FROM workflow_events e WHERE e.verification_id = r.verification_id
+                      AND e.event_type = 'SUPPLIER_DISPATCH_CONFIRMED' AND e.outcome = 'DONE')
+)
+BEGIN SELECT RAISE(ABORT, 'revision request requires a current undispatched report'); END;
+CREATE TRIGGER IF NOT EXISTS report_revision_request_publish_only
+BEFORE UPDATE ON report_revision_requests
+WHEN OLD.published_proposal_id IS NOT NULL OR NEW.report_id IS NOT OLD.report_id
+  OR NEW.parent_version IS NOT OLD.parent_version OR NEW.reason IS NOT OLD.reason
+  OR NEW.requested_by IS NOT OLD.requested_by OR NEW.requested_at IS NOT OLD.requested_at
+  OR NEW.published_proposal_id IS NULL OR NOT EXISTS (
+      SELECT 1 FROM report_revision_proposals p
+      JOIN current_report_versions r ON r.report_id = p.report_id AND r.version = p.parent_version + 1
+      WHERE p.id = NEW.published_proposal_id AND p.report_id = OLD.report_id
+        AND p.parent_version = OLD.parent_version
+        AND p.id = (SELECT max(latest.id) FROM report_revision_proposals latest
+                    WHERE latest.report_id = p.report_id AND latest.parent_version = p.parent_version)
+        AND NOT EXISTS (SELECT 1 FROM workflow_events e WHERE e.verification_id = r.verification_id
+                        AND e.event_type = 'SUPPLIER_DISPATCH_CONFIRMED' AND e.outcome = 'DONE')
+  )
+BEGIN SELECT RAISE(ABORT, 'revision request can only be finalized with its published proposal'); END;
+CREATE TRIGGER IF NOT EXISTS report_revision_requests_no_delete
+BEFORE DELETE ON report_revision_requests
+BEGIN SELECT RAISE(ABORT, 'revision requests are retained'); END;
+CREATE TRIGGER IF NOT EXISTS report_revision_proposal_requires_request
+BEFORE INSERT ON report_revision_proposals
+WHEN EXISTS (SELECT 1 FROM report_revision_proposals p WHERE p.id = NEW.id) OR NOT EXISTS (
+    SELECT 1 FROM report_revision_requests q JOIN current_report_versions r
+      ON r.report_id = q.report_id AND r.version = q.parent_version
+    WHERE q.report_id = NEW.report_id AND q.parent_version = NEW.parent_version AND q.published_proposal_id IS NULL
+      AND NOT EXISTS (SELECT 1 FROM workflow_events e WHERE e.verification_id = r.verification_id
+                      AND e.event_type = 'SUPPLIER_DISPATCH_CONFIRMED' AND e.outcome = 'DONE')
+)
+BEGIN SELECT RAISE(ABORT, 'revision proposal requires an open request on the current undispatched report'); END;
+CREATE TRIGGER IF NOT EXISTS report_revision_proposals_no_update
+BEFORE UPDATE ON report_revision_proposals
+BEGIN SELECT RAISE(ABORT, 'revision proposals are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS report_revision_proposals_no_delete
+BEFORE DELETE ON report_revision_proposals
+BEGIN SELECT RAISE(ABORT, 'revision proposals are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS report_approval_blocks_pending_revision
+BEFORE INSERT ON report_approvals
+WHEN EXISTS (SELECT 1 FROM report_revision_requests q WHERE q.report_id = NEW.report_id
+             AND q.parent_version = NEW.version AND q.published_proposal_id IS NULL)
+BEGIN SELECT RAISE(ABORT, 'report has a pending revision'); END;
+CREATE TABLE IF NOT EXISTS supplier_communications (
+    report_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    report_sha256 TEXT NOT NULL,
+    verification_id TEXT NOT NULL REFERENCES verifications(id),
+    event_type TEXT NOT NULL CHECK (event_type IN
+        ('SUPPLIER_RECIPIENT_CONFIRMED', 'SUPPLIER_EMAIL_DRAFT_EXPORTED', 'SUPPLIER_DISPATCH_CONFIRMED')),
+    recipient TEXT NOT NULL CHECK (length(trim(recipient)) > 0),
+    reviewer TEXT NOT NULL CHECK (length(trim(reviewer, char(9, 10, 11, 12, 13, 32))) > 0),
+    role TEXT NOT NULL CHECK (role IN ('manager', 'procurement')),
+    created_at TEXT NOT NULL CHECK (datetime(created_at) IS NOT NULL),
+    output_ref TEXT,
+    export_sha256 TEXT CHECK (length(export_sha256) = 64 AND export_sha256 NOT GLOB '*[^0-9a-f]*'),
+    dispatch_reference TEXT,
+    PRIMARY KEY (report_id, version, event_type),
+    FOREIGN KEY (report_id, version) REFERENCES report_versions(report_id, version),
+    CHECK ((event_type = 'SUPPLIER_RECIPIENT_CONFIRMED' AND output_ref IS NULL AND export_sha256 IS NULL)
+           OR (event_type != 'SUPPLIER_RECIPIENT_CONFIRMED' AND output_ref IS NOT NULL AND export_sha256 IS NOT NULL)),
+    CHECK (event_type = 'SUPPLIER_DISPATCH_CONFIRMED' OR dispatch_reference IS NULL)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_supplier_dispatch_per_verification
+ON supplier_communications (verification_id) WHERE event_type = 'SUPPLIER_DISPATCH_CONFIRMED';
+CREATE TRIGGER IF NOT EXISTS supplier_communication_requires_current_approval
+BEFORE INSERT ON supplier_communications
+WHEN NOT EXISTS (
+    SELECT 1 FROM current_report_versions r JOIN report_approvals a
+      ON a.report_id = r.report_id AND a.version = r.version AND a.sha256 = r.sha256
+    WHERE r.report_id = NEW.report_id AND r.version = NEW.version
+      AND r.sha256 = NEW.report_sha256 AND r.verification_id = NEW.verification_id
+      AND EXISTS (SELECT 1 FROM payment_ledger l WHERE l.verification_id = r.verification_id
+                  AND l.outcome = 'PAYMENT_BLOCKED')
+      AND NOT EXISTS (SELECT 1 FROM report_revision_requests q WHERE q.report_id = r.report_id
+                      AND q.published_proposal_id IS NULL)
+      AND NOT EXISTS (SELECT 1 FROM workflow_events e WHERE e.verification_id = r.verification_id
+                      AND e.event_type = 'SUPPLIER_DISPATCH_CONFIRMED' AND e.outcome = 'DONE')
+)
+BEGIN SELECT RAISE(ABORT, 'supplier communication requires a current approved and undispatched report'); END;
+CREATE TRIGGER IF NOT EXISTS supplier_communication_requires_recipient
+BEFORE INSERT ON supplier_communications
+WHEN NEW.event_type != 'SUPPLIER_RECIPIENT_CONFIRMED' AND NOT EXISTS (
+    SELECT 1 FROM supplier_communications c WHERE c.report_id = NEW.report_id AND c.version = NEW.version
+      AND c.event_type = 'SUPPLIER_RECIPIENT_CONFIRMED' AND c.recipient = NEW.recipient
+)
+BEGIN SELECT RAISE(ABORT, 'supplier communication requires the confirmed recipient'); END;
+CREATE TRIGGER IF NOT EXISTS supplier_dispatch_requires_export
+BEFORE INSERT ON supplier_communications
+WHEN NEW.event_type = 'SUPPLIER_DISPATCH_CONFIRMED' AND NOT EXISTS (
+    SELECT 1 FROM supplier_communications c WHERE c.report_id = NEW.report_id AND c.version = NEW.version
+      AND c.event_type = 'SUPPLIER_EMAIL_DRAFT_EXPORTED' AND c.recipient = NEW.recipient
+      AND c.output_ref = NEW.output_ref AND c.export_sha256 = NEW.export_sha256
+)
+BEGIN SELECT RAISE(ABORT, 'dispatch requires the matching email draft export'); END;
+CREATE TRIGGER IF NOT EXISTS supplier_communications_no_update
+BEFORE UPDATE ON supplier_communications
+BEGIN SELECT RAISE(ABORT, 'supplier communication history is immutable'); END;
+CREATE TRIGGER IF NOT EXISTS supplier_communications_no_delete
+BEFORE DELETE ON supplier_communications
+BEGIN SELECT RAISE(ABORT, 'supplier communication history is immutable'); END;
+CREATE TRIGGER IF NOT EXISTS supplier_communications_no_replace
+BEFORE INSERT ON supplier_communications
+WHEN EXISTS (SELECT 1 FROM supplier_communications c WHERE c.report_id = NEW.report_id
+             AND c.version = NEW.version AND c.event_type = NEW.event_type)
+BEGIN SELECT RAISE(ABORT, 'supplier communication is already recorded'); END;
+CREATE TRIGGER IF NOT EXISTS supplier_communication_records_event
+AFTER INSERT ON supplier_communications
+BEGIN
+    INSERT INTO workflow_events
+        (verification_id, action_id, event_type, attempt, actor, role, created_at, outcome, output_ref)
+    SELECT r.verification_id, r.action_id, NEW.event_type,
+           coalesce((SELECT max(e.attempt) FROM workflow_events e WHERE e.action_id = r.action_id), 0) + 1,
+           NEW.reviewer, NEW.role, NEW.created_at, 'DONE', coalesce(NEW.output_ref, r.output_ref)
+    FROM report_versions r WHERE r.report_id = NEW.report_id AND r.version = NEW.version;
+    SELECT CASE WHEN changes() != 1 THEN RAISE(ABORT, 'supplier communication event was not recorded') END;
+END;
 COMMIT;
 """
 
@@ -229,6 +512,7 @@ def connect(db_path: Path) -> sqlite3.Connection:
         con.executescript(SCHEMA)
         if is_workstation_db(db_path):
             con.executescript(ACTION_SCHEMA)
+            _upgrade_workflow_event_roles(con)
             con.executescript(WORKFLOW_SCHEMA)
     except Exception:
         con.close()
@@ -236,8 +520,49 @@ def connect(db_path: Path) -> sqlite3.Connection:
     return con
 
 
+def _upgrade_workflow_event_roles(con: sqlite3.Connection) -> None:
+    """Keep the original event keys and rows while allowing procurement's three new events."""
+    query = "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'workflow_events'"
+    row = con.execute(query).fetchone()
+    if row is None or "SUPPLIER_EMAIL_DRAFT_EXPORTED" in row[0]:
+        return
+    con.execute("PRAGMA legacy_alter_table = ON")
+    try:
+        with con:
+            con.execute("BEGIN IMMEDIATE")
+            if "SUPPLIER_EMAIL_DRAFT_EXPORTED" in con.execute(query).fetchone()[0]:
+                return
+            definitions = con.execute(
+                """SELECT sql FROM sqlite_master WHERE tbl_name = 'workflow_events'
+                   AND type IN ('trigger', 'index') AND sql IS NOT NULL"""
+            ).fetchall()
+            con.execute("CREATE TABLE workflow_events_upgrade (" + WORKFLOW_EVENT_COLUMNS + ")")
+            con.execute("INSERT INTO workflow_events_upgrade SELECT * FROM workflow_events")
+            con.execute("DROP TABLE workflow_events")
+            con.execute("ALTER TABLE workflow_events_upgrade RENAME TO workflow_events")
+            for definition in definitions:
+                con.execute(definition[0])
+    finally:
+        con.execute("PRAGMA legacy_alter_table = OFF")
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def pending_report_revision(con, report_id: str, version: int):
+    return con.execute(
+        "SELECT * FROM report_revision_requests WHERE report_id = ? AND parent_version = ? "
+        "AND published_proposal_id IS NULL", (report_id, version),
+    ).fetchone()
+
+
+def supplier_dispatch_confirmed(con, verification_id: str) -> bool:
+    """Recognize the append-only confirmation event reserved for A19."""
+    return con.execute(
+        "SELECT 1 FROM workflow_events WHERE verification_id = ? "
+        "AND event_type = 'SUPPLIER_DISPATCH_CONFIRMED' AND outcome = 'DONE'", (verification_id,),
+    ).fetchone() is not None
 
 
 def create_action(con: sqlite3.Connection, verification_id: str, action_type: str) -> str:

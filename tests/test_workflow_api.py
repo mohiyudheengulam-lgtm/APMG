@@ -7,7 +7,8 @@ from fastapi.testclient import TestClient
 
 from agent_on_duty import api
 from agent_on_duty.agent.react import RunStatus
-from agent_on_duty.audit import store
+from agent_on_duty.audit import reports, store
+from agent_on_duty.schemas import Decision
 from test_post_decision_actions import save
 
 
@@ -50,7 +51,7 @@ def test_api_confirmed_flagged_and_clean(http):
 
 
 @pytest.mark.parametrize(("decision","expected"), [
-    ("REJECTED", {"BLOCK_PAYMENT": "DONE", "DRAFT_DISCREPANCY_REPORT": "PENDING"}),
+    ("REJECTED", {"BLOCK_PAYMENT": "DONE", "DRAFT_DISCREPANCY_REPORT": "DONE"}),
     ("OVERRIDDEN", {"HOLD_PAYMENT": "DONE"}),
 ])
 def test_api_block_and_hold(http, decision, expected):
@@ -61,6 +62,27 @@ def test_api_block_and_hold(http, decision, expected):
     assert response.status_code == 200
     assert {a["type"]: a["status"] for a in response.json()["actions"]} == expected
     assert all(not a["retryable"] for a in response.json()["actions"])
+
+
+def test_api_report_retry_checks_role_ownership_and_completed_artifact(http):
+    client, db = http
+    vid, other = save(db), save(db)
+    for verification_id in (vid, other):
+        store.approve(db, verification_id, Decision.REJECTED, "Synthetic manager", workflow_role="manager")
+    url = f"/api/verifications/{vid}"
+    report, = [a for a in client.get(url + "/actions").json()["actions"] if a["type"] == reports.ACTION_TYPE]
+    assert report["status"] == "PENDING" and report["retryable"]
+    suffix = f"/actions/{report['id']}/retry"
+    assert client.post(url + suffix, json=MANAGER | {"role": "procurement"}).status_code == 403
+    assert client.post(f"/api/verifications/{other}" + suffix, json=MANAGER).status_code == 404
+    assert client.post(url + suffix, json=MANAGER).status_code == 200
+    path, = (db.parent / "reports").glob("*.pdf")
+    path.write_bytes(b"synthetic corruption")
+    report, = [a for a in client.get(url + "/actions").json()["actions"] if a["type"] == reports.ACTION_TYPE]
+    assert report["status"] == "DONE" and not report["retryable"] and report["error"] == reports.ARTIFACT_UNAVAILABLE
+    retry = client.post(url + suffix, json=MANAGER)
+    assert retry.status_code == 409 and retry.json()["detail"] == reports.ARTIFACT_UNAVAILABLE
+    assert str(path) not in retry.text and path.read_bytes() == b"synthetic corruption"
 
 
 @pytest.mark.parametrize("route,extra", [("decision", {"decision":"REJECTED"}),

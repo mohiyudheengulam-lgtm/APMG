@@ -169,8 +169,8 @@ def test_a09_block_and_hold_without_monetary_claims(db, decision, outcome):
     assert ledger["outcome"] == outcome
     assert ledger["amount"] is ledger["currency"] is None
     if decision == Decision.REJECTED:
-        assert actual == {"BLOCK_PAYMENT": "DONE", "DRAFT_DISCREPANCY_REPORT": "PENDING"}
-        assert len(rows(db, "workflow_events")) == 1
+        assert actual == {"BLOCK_PAYMENT": "DONE", "DRAFT_DISCREPANCY_REPORT": "DONE"}
+        assert len(rows(db, "workflow_events")) == 2
     else:
         assert actual == {"HOLD_PAYMENT": "DONE"}
 
@@ -337,12 +337,10 @@ def test_a11_missing_evidence_requires_separate_manager_confirmation(db):
     ]
 
 
-def test_a11_invalid_workstation_or_action_and_unsupported_report(db):
+def test_a11_report_retry_preserves_workstation_and_action_guards(db):
     vid = save(db)
     approve(db, vid, Decision.REJECTED)
     report = next(row for row in rows(db, "actions") if row["action_type"] == "DRAFT_DISCREPANCY_REPORT")
-    with pytest.raises(ValueError, match="handler"):
-        retry(db, report)
     with pytest.raises(KeyError):
         retry(db, report | {"id": "missing"})
     with pytest.raises(ValueError, match="sign-off"):
@@ -351,6 +349,8 @@ def test_a11_invalid_workstation_or_action_and_unsupported_report(db):
         retry(db.parent.parent / "benchmark" / db.name, report)
     assert all(row["status"] == "PENDING" and row["attempt_count"] == 0 for row in rows(db, "actions"))
     assert not rows(db, "workflow_events")
+    assert retry(db, report)["status"] == "DONE"
+    assert not rows(db, "payment_ledger")  # Retry targets only the requested draft.
 
 
 @pytest.mark.parametrize("same_action", [True, False], ids=["same-action", "same-invoice"])

@@ -1,4 +1,4 @@
-"""Execute committed workstation actions against the local SQLite ledger."""
+"""Execute committed workstation actions using local evidence."""
 
 import json
 import sqlite3
@@ -7,7 +7,7 @@ from contextlib import closing
 from pathlib import Path
 
 from agent_on_duty.agent.react import RunStatus
-from agent_on_duty.audit import store
+from agent_on_duty.audit import reports, store
 from agent_on_duty.audit.store import PaymentConfirmation
 from agent_on_duty.schemas import Decision, ManagerDecision, ReviewState
 
@@ -16,6 +16,7 @@ LEDGER_OUTCOMES = {
     "BLOCK_PAYMENT": "PAYMENT_BLOCKED",
     "HOLD_PAYMENT": "PAYMENT_ON_HOLD",
 }
+SUPPORTED_ACTIONS = {*LEDGER_OUTCOMES, reports.ACTION_TYPE}
 
 
 FLAGGED_REASON_REQUIRED = "Flagged approval requires written justification"
@@ -26,7 +27,7 @@ AUTHORIZATION_CONFLICT = "A local authorization already exists for this supplier
 VERIFICATION_INELIGIBLE = "Action requires a successful verification with a recommendation"
 PUBLIC_ACTION_ERRORS = {
     FLAGGED_REASON_REQUIRED, CONFIRMATION_REQUIRED, CONFIRMATION_MISMATCH,
-    AMBIGUOUS_IDENTITY, AUTHORIZATION_CONFLICT, VERIFICATION_INELIGIBLE,
+    AMBIGUOUS_IDENTITY, AUTHORIZATION_CONFLICT, VERIFICATION_INELIGIBLE, *reports.PUBLIC_ERRORS,
 }
 
 
@@ -92,7 +93,7 @@ def decide_and_run(
 
 def _read_signoff(con, verification_id):
     decision = con.execute(
-        """SELECT d.*, v.package_id, v.run_status, v.recommendation, v.review_state, s.role
+        """SELECT d.*, v.package_id, v.run_status, v.recommendation, v.recommendation_json, v.review_state, s.role
            FROM decisions d JOIN verifications v ON v.id = d.verification_id
            JOIN workflow_signoffs s ON s.verification_id = d.verification_id
            WHERE d.verification_id = ?""",
@@ -120,6 +121,19 @@ def run_pending_actions(
                         and confirmation.verification_id == verification_id):
                     store.save_payment_confirmation(con, verification_id, confirmation)
                 _run_ledger_action(con, decision, action, decision["reviewer"])
+        if decision["decision"] != Decision.REJECTED:
+            return store.list_actions(con, verification_id)
+    # Commit the block first so a report database or event failure cannot undo it.
+    with closing(store.connect(db_path)) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        decision = _read_signoff(con, verification_id)
+        for action in store.list_actions(con, verification_id):
+            if action["action_type"] != reports.ACTION_TYPE:
+                continue
+            if action["status"] == "PENDING":
+                _run_report_action(con, db_path, decision, action, decision["reviewer"])
+            elif action["status"] == "DONE":
+                reports.require_valid_draft(con, db_path, action)
         return store.list_actions(con, verification_id)
 
 
@@ -163,12 +177,17 @@ def retry_action(db_path: Path, verification_id: str, action_id: str, *, reviewe
         if action["action_type"] not in store.DECISION_ACTIONS[decision["decision"]]:
             raise ValueError("action conflicts with the recorded decision")
         if action["status"] == "DONE":
+            if action["action_type"] == reports.ACTION_TYPE:
+                reports.require_valid_draft(con, db_path, action)
             return dict(action)
-        if action["action_type"] not in LEDGER_OUTCOMES:
+        if action["action_type"] not in SUPPORTED_ACTIONS:
             raise ValueError("action handler is unavailable")
         if action["status"] not in ("PENDING", "FAILED"):
             raise ValueError("action is ineligible for retry")
-        _run_ledger_action(con, decision, action, reviewer.strip())
+        if action["action_type"] == reports.ACTION_TYPE:
+            _run_report_action(con, db_path, decision, action, reviewer.strip())
+        else:
+            _run_ledger_action(con, decision, action, reviewer.strip())
         return dict(con.execute(query, key).fetchone())
 
 
@@ -188,6 +207,23 @@ def _run_ledger_action(con, decision, action, actor):
     else:
         output_ref = f"payment_ledger:{action['id']}"
     con.execute("RELEASE ledger_action")
+    _record_attempt(con, decision, action, actor, status, error, output_ref)
+
+
+def _run_report_action(con, db_path, decision, action, actor):
+    if decision["decision"] != Decision.REJECTED:
+        raise ValueError("action conflicts with the recorded decision")
+    try:
+        if decision["run_status"] != RunStatus.FINISHED or not decision["recommendation"]:
+            raise reports.ReportError(VERIFICATION_INELIGIBLE)
+        output_ref = reports.create_draft(con, db_path, decision, action)
+    except reports.ReportError as exc:
+        _record_attempt(con, decision, action, actor, "FAILED", str(exc), None)
+    else:
+        _record_attempt(con, decision, action, actor, "DONE", None, output_ref)
+
+
+def _record_attempt(con, decision, action, actor, status, error, output_ref):
     store.record_action_outcome(con, action["id"], status, error=error, output_ref=output_ref)
     con.execute(
         """INSERT INTO workflow_events (

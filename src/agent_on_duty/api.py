@@ -19,18 +19,18 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, Response
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
 import tempfile
 
 from agent_on_duty import contracts, pipeline
 from agent_on_duty.extraction.check import check_package
 from agent_on_duty.extraction.extract import extract_package
-from agent_on_duty.audit import actions, store
+from agent_on_duty.audit import actions, communication, reports, revisions, store
 from agent_on_duty.audit.store import RecommendationWriter, list_verifications
 from agent_on_duty.schemas import Decision
 
@@ -195,6 +195,45 @@ class ConfirmationIn(WorkflowActor):
     payment: ConfirmedPaymentIn
 
 
+class ReportApprovalIn(WorkflowActor):
+    report_id: str = Field(pattern=r"^DR-[0-9a-f]{32}$")
+    version: int = Field(strict=True, gt=0)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+    def report_target(self) -> tuple[str, int, str]:
+        return self.report_id, self.version, self.sha256
+
+
+class RevisionRequestIn(ReportApprovalIn):
+    reason: str = Field(min_length=1, max_length=2000)
+
+
+class RevisionProposalIn(ReportApprovalIn):
+    proposal_id: int | None = Field(default=None, strict=True, gt=0)
+    edits: revisions.RevisionEdits
+
+
+class RevisionPublishIn(ReportApprovalIn):
+    proposal_id: int = Field(strict=True, gt=0)
+
+
+class ReportRecipientIn(ReportApprovalIn):
+    recipient: str = Field(min_length=1, max_length=254)
+
+
+class ConfirmRecipientIn(ReportRecipientIn):
+    confirmed: StrictBool
+
+
+class ExportedDraftIn(ReportRecipientIn):
+    export_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class ConfirmDispatchIn(ExportedDraftIn):
+    confirmed: StrictBool
+    dispatch_reference: str | None = Field(default=None, max_length=240)
+
+
 def _workflow_db(vid: str, source: str, actor: WorkflowActor | None = None) -> Path:
     _safe(vid)
     db = APP_DIR / "aod.sqlite"
@@ -245,8 +284,13 @@ def _stored_workflow(db: Path, vid: str):
             error = action["error"]
             if error and error not in actions.PUBLIC_ACTION_ERRORS:
                 error = "The action could not be recorded. Review the local audit before retrying."
+            if action["action_type"] == reports.ACTION_TYPE and action["status"] == "DONE":
+                try:
+                    reports.require_valid_draft(con, db, action)
+                except reports.ReportError as exc:
+                    error = str(exc)
             retryable = (eligible and row["role"] == "manager" and action["status"] in ("PENDING", "FAILED")
-                         and action["action_type"] in actions.LEDGER_OUTCOMES)
+                         and action["action_type"] in actions.SUPPORTED_ACTIONS)
             outcomes.append({"id": action["id"], "type": action["action_type"], "status": action["status"],
                              "attempt_count": action["attempt_count"], "error": error, "retryable": retryable,
                              "ledger": ledger.get(action["id"])})
@@ -288,6 +332,122 @@ def retry(vid: str, action_id: str, body: WorkflowActor, source: str = "app"):
     with _workflow_errors():
         actions.retry_action(db, vid, _safe(action_id), reviewer=body.reviewer, role=body.role)
         return _stored_workflow(db, vid)
+
+
+@app.get("/api/verifications/{vid}/report")
+def current_report(vid: str, source: str = "app"):
+    db = _workflow_db(vid, source)
+    with _workflow_errors():
+        return reports.current_report(db, vid)
+
+
+@app.post("/api/verifications/{vid}/report/approval")
+def approve_report(vid: str, body: ReportApprovalIn, source: str = "app"):
+    db = _workflow_db(vid, source, body)
+    with _workflow_errors():
+        return reports.approve_report(db, vid, body.report_id, body.version, body.sha256,
+                                      reviewer=body.reviewer, role=body.role)
+
+
+@app.get("/api/verifications/{vid}/report/preview", response_class=Response,
+         responses={200: {"content": {"application/pdf": {}}}})
+def preview_report(
+    vid: str,
+    report_id: Annotated[str, Query(pattern=r"^DR-[0-9a-f]{32}$")],
+    version: Annotated[int, Query(gt=0)],
+    sha256: Annotated[str, Query(pattern=r"^[0-9a-f]{64}$")],
+    source: str = "app",
+):
+    db = _workflow_db(vid, source)
+    with _workflow_errors():
+        pdf = reports.preview_report(db, vid, report_id, version, sha256)
+        return Response(pdf, media_type="application/pdf", headers={
+            "Cache-Control": "no-store",
+            "Content-Disposition": f'inline; filename="{report_id}-v{version}.pdf"',
+            "X-Content-Type-Options": "nosniff",
+            "X-Frame-Options": "SAMEORIGIN",
+        })
+
+
+@app.get("/api/verifications/{vid}/report/revision")
+def report_revision(vid: str, source: str = "app"):
+    db = _workflow_db(vid, source)
+    with _workflow_errors():
+        return revisions.revision_state(db, vid)
+
+
+@app.post("/api/verifications/{vid}/report/revision/request")
+def request_report_revision(vid: str, body: RevisionRequestIn, source: str = "app"):
+    db = _workflow_db(vid, source, body)
+    with _workflow_errors():
+        return revisions.request_revision(db, vid, body.report_target(), reviewer=body.reviewer,
+                                          role=body.role, reason=body.reason)
+
+
+@app.post("/api/verifications/{vid}/report/revision/proposal")
+def prepare_report_revision(vid: str, body: RevisionProposalIn, source: str = "app"):
+    db = _workflow_db(vid, source)
+    with _workflow_errors():
+        return revisions.prepare_revision(db, vid, body.report_target(), reviewer=body.reviewer, role=body.role,
+                                          proposal_id=body.proposal_id, edits=body.edits)
+
+
+@app.post("/api/verifications/{vid}/report/revision/publish")
+def publish_report_revision(vid: str, body: RevisionPublishIn, source: str = "app"):
+    db = _workflow_db(vid, source, body)
+    with _workflow_errors():
+        return revisions.publish_revision(db, vid, body.report_target(), reviewer=body.reviewer, role=body.role,
+                                          proposal_id=body.proposal_id)
+
+
+@app.get("/api/verifications/{vid}/report/communication")
+def report_communication(vid: str, source: str = "app"):
+    db = _workflow_db(vid, source)
+    with _workflow_errors():
+        return communication.communication_state(db, vid)
+
+
+@app.post("/api/verifications/{vid}/report/communication/recipient")
+def confirm_report_recipient(vid: str, body: ConfirmRecipientIn, source: str = "app"):
+    db = _workflow_db(vid, source)
+    with _workflow_errors():
+        return communication.confirm_recipient(db, vid, body.report_target(), reviewer=body.reviewer,
+                                               role=body.role, recipient=body.recipient, confirmed=body.confirmed)
+
+
+@app.post("/api/verifications/{vid}/report/communication/export")
+def export_report_email(vid: str, body: ReportRecipientIn, source: str = "app"):
+    db = _workflow_db(vid, source)
+    with _workflow_errors():
+        return communication.export_email_draft(db, vid, body.report_target(), reviewer=body.reviewer,
+                                                role=body.role, recipient=body.recipient)
+
+
+@app.post("/api/verifications/{vid}/report/communication/download", response_class=Response,
+          responses={200: {"content": {"message/rfc822": {}}}})
+def download_report_email(vid: str, body: ExportedDraftIn, source: str = "app"):
+    db = _workflow_db(vid, source)
+    with _workflow_errors():
+        name, content = communication.download_email_draft(
+            db, vid, body.report_target(), reviewer=body.reviewer, role=body.role,
+            recipient=body.recipient, export_sha256=body.export_sha256,
+        )
+        return Response(content, media_type="message/rfc822", headers={
+            "Cache-Control": "no-store",
+            "Content-Disposition": f'attachment; filename="{name}"',
+            "X-Content-Type-Options": "nosniff",
+        })
+
+
+@app.post("/api/verifications/{vid}/report/communication/dispatch")
+def confirm_report_dispatch(vid: str, body: ConfirmDispatchIn, source: str = "app"):
+    db = _workflow_db(vid, source)
+    with _workflow_errors():
+        return communication.confirm_dispatch(
+            db, vid, body.report_target(), reviewer=body.reviewer, role=body.role,
+            recipient=body.recipient, export_sha256=body.export_sha256,
+            confirmed=body.confirmed, dispatch_reference=body.dispatch_reference,
+        )
 
 
 # ------------------------------------------------------------------ packages

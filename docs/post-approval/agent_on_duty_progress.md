@@ -1,6 +1,6 @@
 # Agent on Duty --- Progress and evidence log
 
-**Updated:** 2026-12-06. **Next action:** A14 awaits Sara’s confirmation.
+**Updated:** 2026-12-07. **Next action:** A21 awaits Sara’s confirmation.
 
 ## Status summary
 
@@ -8,7 +8,8 @@
 | --- | --- |
 | M1 | VERIFIED — design decisions recorded and pinned baseline passed. |
 | M2 | VERIFIED — A07–A13 complete |
-| M3–M4 | OPEN |
+| M3 | VERIFIED — approved report export and manual dispatch attestation tested end to end |
+| M4 | OPEN |
 | M5 | DEFERRED |
 | M6 | OPEN — A36 deferred |
 
@@ -77,10 +78,17 @@ Individual implementation, testing, documentation and handover deadline: **15 De
 | A11 | VERIFIED — manager-controlled retries and concurrent recovery tested |
 | A12 | VERIFIED — guarded workstation API and legacy decision path disabled |
 | A13 | VERIFIED — action outcomes and role controls tested in Chrome |
-| A14–A26, A34–A35, A37–A38 | OPEN |
+| A14 | VERIFIED — saved finding fidelity, field mapping and missing-value policy tested |
+| A15 | VERIFIED — deterministic local draft, guarded recovery and integration tested |
+| A16 | VERIFIED — exact-version approval, audit integrity and regression tested |
+| A17 | VERIFIED — guarded preview, approval and revision workflow tested |
+| A18 | VERIFIED — confirmed recipient, exact approved PDF export and recovery tested |
+| A19 | VERIFIED — manual dispatch attestation, audit atomicity and revision closure tested |
+| A20 | VERIFIED — connected report lifecycle and regression passed |
+| A21–A26, A34–A35, A37–A38 | OPEN |
 | A27–A33, A36 | DEFERRED |
 
-A14 is next, pending Sara’s confirmation. Navya’s OCR merge gates review of the extraction series. Both Area 5 and Navya’s merges gate the integrated benchmark baseline and coordination of any future rebase. No additional policy decision is required for the retained design. If a business need arises for resending a report, closing a dispute or replacing an authorization, confirm its policy separately. Those operations remain disabled.
+A21, verification workflow status persistence, is next pending Sara’s confirmation. Navya’s OCR merge gates review of the extraction series. Both Area 5 and Navya’s merges gate the integrated benchmark baseline and coordination of any future rebase. Recipient replacement, resending, dispute closure and authorization replacement await separate policy decisions.
 
 The dated entries below preserve prior decisions, proposals and verification evidence. The December 6 entry establishes the active scope.
 
@@ -354,3 +362,172 @@ The A07–A13 implementation is recorded in `065166cd34242ebe1463795c5ca1f6b9981
 The three shared project documents moved to `docs/post-approval/` with their historical entries. The permanent instructions remain local in `docs/discrepancy_resolution/`.
 
 Roles and reviewer names remain self-declared. Report draft actions await the M3 handler. Live Ollama and integrated benchmark runs remain unverified. A14 is the next task after confirmation. Define the report data and template using stored findings, cited sources, expected and actual values and known impact. Label missing information and exclude internal-only content.
+
+## 2026-12-06 — M2 publication checkpoint
+
+Sara confirmed successful publication of the implementation commit `065166cd34242ebe1463795c5ca1f6b998184c9f` and documentation commit `6c8063b994ab0fafc4102ad98996357eafe4202c`, upstream tracking and the absence of a PR. This is user-confirmed publication evidence. The December 7 local preflight independently confirmed the feature branch `feature/sara/post-approval-actions`, HEAD and the local remote-tracking ref both at `6c8063b994ab0fafc4102ad98996357eafe4202c`, 0 ahead and 0 behind, and implementation checkpoint ancestry. The only starting worktree change was the expected untracked `docs/discrepancy_resolution/agent_on_duty_instructions.md`. The registered worktree was the expected checkout. The preservation ref `fix/incomplete-verification` pointed to `81c51df64cd10e04f84a58f0d36ba4d166831afd` and the existing zero-byte `.git/packed-refs.lock` was present.
+
+Preflight used `git branch --show-current`, `git rev-parse HEAD '@{upstream}' fix/incomplete-verification`, `git rev-parse --show-toplevel`, `git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}'`, `git rev-list --left-right --count 'HEAD...@{upstream}'`, `git --no-optional-locks status --porcelain=v1 -b -uall`, `git worktree list --porcelain` and `git merge-base --is-ancestor 065166cd34242ebe1463795c5ca1f6b998184c9f HEAD`. The remote was checked through its local tracking ref.
+
+## 2026-12-07 — A14 report data and template
+
+**A14 VERIFIED.**
+
+- `audit/reports.py` projects the saved SQLite recommendation through `prepare_findings()`. The draft carries every finding in order with its item identifier, expected and actual values, individual impact and all saved document/page pairs. Decimal text retains precision, including zero and trailing places. Missing values read “Not recorded.” Supplier, invoice, PO and currency are labelled unverified because the stored rejection evidence supplies no independently verified values for them. The template makes each impact specific to its finding.
+- The projection excludes formulas, internal notes, reviewer and rationale, local paths and traces. It draws on the saved recommendation alone for finding content. Malformed findings, unsafe source and item labels and unsupported glyphs stop the draft with a display-safe error. No live source lookup, extraction, retrieval or model inference is part of this flow.
+- `tests/test_discrepancy_reports.py` verifies exact decimal projection, missing and zero values, multiple citations, exclusion of internal data, and explicit handling of malformed and unsafe content. The business workflow's A14 section documents the field mapping.
+
+## 2026-12-07 — A15 deterministic local PDF draft
+
+**A15 VERIFIED.**
+
+- `audit/reports.py` wraps and paginates text with the embedded PyMuPDF font. Every page includes the report reference, version, page number and distribution warning. The PDF omits volatile timestamps and a generated document ID. The five-page synthetic draft is `%TEMP%/pytest-of-saray/pytest-63/test_a15_automatic_pdf_fidelit0/app/reports/DR-ada885df87ac95a089fa4f35c1e046d4-v1.pdf` with SHA-256 `5a157b2ac7a663ea1c7643b8a42bff8a9f7a17aaa18238dded490a8bf3cca617`. Its sample quantity finding preserves item Łódź 001, expected 0.0000, actual 99.123456789012345678901234567890, impact 0.00 and both stored citations. The test re-rendered identical bytes and read the complete text across pages. A separate `.\.venv\Scripts\python.exe -B -` probe reopened the synthetic SQLite database read-only and independently reproduced the saved PDF bytes and hash.
+- `audit/store.py` adds workstation-only immutable `report_versions` metadata and protects recommendation fields linked to a draft intent. `audit/actions.py` executes a pending draft after committing the payment block attempt. A report failure preserves the rejection and block. The report version, action outcome and event commit together. Historical decisions acquire zero implicit actions or reports.
+- The generator stages a complete file and atomically publishes it to a stable `reports/DR-<stable ID>-v1.pdf` path. A named manager can retry a failed or interrupted action. When SQLite rolls back after publication, the retry reuses the already published file only after the new render's expected SHA-256 matches it. Concurrent attempts converge on one version and artifact. A completed action verifies the recorded file and hash. Conflicts and corruption surface for local review. A database or event failure remains visible to the caller.
+- `api.py` exposes the recorded draft state, safe errors and guarded retry through the existing endpoints. `web/src/components/decision.tsx` drops the obsolete pending-service text. Prior tests in `tests/test_post_decision_actions.py` and `tests/test_workflow_api.py` now expect DONE following successful rejection execution. The tests still verify that the decision records PENDING intents before the runner and that an unauthorized or mislinked request cannot execute them.
+- Acceptance tests exercise malformed evidence, render and publication failures, interrupted publication, database and event rollback, conflicting and damaged files, lost responses, simultaneous retries, migration and the existing API guards. Workstation isolation and unchanged benchmark routing were exercised with synthetic fixtures.
+
+### A14–A15 test record
+
+Used the existing Windows 11 build 26300 project environment with Python 3.12.10, pytest 9.2.0, Pydantic 2.14.2, PyMuPDF 1.28.2 and SQLite 3.49.1. Tests used temporary synthetic databases and artifacts. The initial targeted run had 79 passes and two fixture failures in 113.33 s. It expected a phrase to stay on one line across wrapping and omitted creation of the migration fixture's destination directory. Both were corrected. The initial and final targeted runs each reported the Starlette TestClient deprecation warning about httpx.
+
+| Backend run from the repository root | Exact command | Result |
+| --- | --- | --- |
+| Final targeted | `.\.venv\Scripts\python.exe -B -m pytest -p no:cacheprovider -rA -s tests/test_discrepancy_reports.py tests/test_action_persistence.py tests/test_post_decision_actions.py tests/test_workflow_api.py tests/test_hitl.py` | 84 passed in 83.47 s. Exit 0. |
+| Full regression | `.\.venv\Scripts\python.exe -B -m pytest -p no:cacheprovider -rA` | 128 passed in 130.62 s. Exit 0. One Starlette TestClient deprecation warning. |
+| Final report-only check | `.\.venv\Scripts\python.exe -B -m pytest -p no:cacheprovider -rA tests/test_discrepancy_reports.py` | 18 passed in 72.81 s. Exit 0. After the full suite, the report handler added explicit handling for PyMuPDF's lower-level rendering errors. The test exercised that exception and successful retry. |
+
+Frontend checks ran in a temporary copy of the current source with the existing dependencies from the earlier fixture and a matching lockfile. On Node 26.13.1 and Next.js 16.3.0, `npm.cmd run lint`, `.\node_modules\.bin\tsc.cmd --noEmit --incremental false` and `npm.cmd run build -- --webpack` each exited 0. The build used `AOD_EXPORT=1` and `NEXT_TELEMETRY_DISABLED=1`.
+
+The embedded font covers the scripts tested, including accented Latin and Japanese. Glyphs outside its coverage cause an explicit draft failure. Byte reproducibility was verified in the pinned environment. If the existing decision JSON projection fails after SQLite commits, a named manager can recover the pending actions separately. Live Ollama and integrated benchmark runs remain unverified.
+
+The Windows sandbox helper failed during process setup. Approved local commands provided workspace inspection and verification. `git diff --check` exited 0 with Git's line-ending conversion notices. The plan and task IDs retain their existing structure. A16 is open pending Sara’s confirmation.
+
+## 2026-12-07 — A16 exact-version report approval
+
+**A16 VERIFIED.**
+- **Starting point.** `feature/sara/post-approval-actions` at `6c8063b994ab0fafc4102ad98996357eafe4202c`, with the expected uncommitted A14–A15 work. The upstream tracking ref matched HEAD. Reused the verified report implementation and checked the approval policy and affected persistence, report and API code.
+- **Persistence.** `audit/store.py` adds the workstation-only `report_approvals` table and current-version view. The approval records the report ID, version, SHA-256, named manager, role and timestamp. The foreign key to the immutable report version retains the original invoice rejection and its sign-off provenance. Triggers enforce exact current metadata, append one `REPORT_APPROVED` workflow event in the same transaction, and protect the approval record from update, deletion and replacement. The event has its own slot on the completed draft action, independent of the action's attempt count.
+- **Service and API.** `audit/reports.py` serializes approval with a SQLite write transaction and checks the canonical PDF contents against the current version and submitted hash. `api.py` adds `GET /api/verifications/{vid}/report` and `POST /api/verifications/{vid}/report/approval` using the workstation and role guards. The first valid sign-off is returned on repeated and concurrent requests for the same valid version. A later version has a separate approval key and the original evidence is retained. The API returns report metadata and approval details without a file path.
+- **Acceptance evidence.** The 16 new cases in `tests/test_report_approval.py` exercise authorization, persistence, invalid and stale inputs, missing and corrupted files, historical evidence, simultaneous requests, rollback on rejected or skipped event writes, database constraints with foreign keys disabled, and additive migration. Existing payment, report and API suites verify compatibility. Tests use synthetic temporary databases and files.
+- **Limits.** The workstation role and reviewer remain self-declared. Approval is valid only for the recorded bytes. Review and approval recheck the file because SQLite does not control external filesystem changes. The business workflow records the scope and API contract. A16 changes no frontend files and adds no dependencies. Live Ollama and integrated benchmark runs remain unverified.
+
+### A16 test record
+
+Used the existing Windows 11 build 26300 project environment with Python 3.12.10, pytest 9.2.0, Pydantic 2.14.2, PyMuPDF 1.28.2 and SQLite 3.49.1.
+
+| Backend run from the repository root | Exact command | Result |
+| --- | --- | --- |
+| Targeted | `.\.venv\Scripts\python.exe -B -m pytest -p no:cacheprovider -rA tests/test_report_approval.py tests/test_discrepancy_reports.py tests/test_action_persistence.py tests/test_post_decision_actions.py tests/test_workflow_api.py tests/test_hitl.py` | 100 passed in 107.09 s, exit 0. One existing Starlette TestClient deprecation warning. |
+| Full regression | `.\.venv\Scripts\python.exe -B -m pytest -p no:cacheprovider -rA` | 144 passed in 141.01 s, exit 0. One existing Starlette TestClient deprecation warning. |
+
+## 2026-12-07 — A17 guarded preview and approval
+
+**A17 BLOCKED on revision policy.** Preview and manager approval passed their tests. The business workflow allows a manager to request changes and both roles to prepare edits. It leaves the editable fields, required evidence and authority to publish a prepared change as the next official version undefined. The revision write path is disabled. A documented policy for those three points is needed to finish A17.
+
+- **Starting point.** `feature/sara/post-approval-actions` at `6c8063b994ab0fafc4102ad98996357eafe4202c`, with the expected unstaged A14–A16 changes. Reused the A16 results and inspected report and decision surfaces only.
+- **Backend.** `api.py` and `audit/reports.py` add the workstation-scoped, read-only report preview route. It validates the exact current ID, version and SHA-256, derives the canonical path on the server, and hashes the same bytes it serves as an inline, uncached PDF. The approval service reuses the same exact-version guard and retains the A16 authorization and persistence.
+- **Interface.** `components/report-review.tsx` integrates in `components/decision.tsx` and reuses the A16 metadata and approval APIs. `lib/api.ts` shares fetch error handling for metadata and PDF responses. Procurement can preview. A named manager can approve the loaded version. Version, approval state, approver, timestamp and safe errors are visible. A failed approval clears the preview and reloads current details. Local Blob URLs are released when the preview closes or the panel unmounts.
+- **History evidence.** The backend and browser tests seed a newer immutable version in their temporary fixtures. They verify that an old preview cannot approve, that the newer version requires its own preview and approval, and that previous PDF and approval history stay intact. These fixtures exercise version behavior independently of the pending revision workflow.
+- **Scope.** The read-only route uses the existing workstation guard and the shared persistence and authorization behavior stayed the same. Targeted backend tests cover these paths. The full backend regression was unnecessary for this batch. The browser uses its built-in PDF viewer. Identities remain self-declared per the existing workstation model. The report preview and test harness use local files and loopback HTTP only.
+
+### A17 test record
+
+Tests ran on Windows 11 build 26300 with the project's Python 3.12.10 and pytest 9.2.0. Frontend checks used Node 26.13.1 and Next.js 16.3.0. The source copy in `%TEMP%/aod-a17-check-41e924f19a8541e38bd0138d18b99c6b/web` reused existing dependencies through a junction to the matching lockfile fixture.
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Targeted backend | `.\.venv\Scripts\python.exe -B -m pytest -p no:cacheprovider -rA tests/test_report_preview.py tests/test_report_approval.py tests/test_discrepancy_reports.py tests/test_workflow_api.py tests/test_post_decision_actions.py tests/test_action_persistence.py` | 101 passed in 93.46 s, exit 0. One existing Starlette TestClient deprecation warning. |
+| Frontend lint | `npm.cmd run lint` | Exit 0. |
+| TypeScript | `.\node_modules\.bin\tsc.cmd --noEmit --incremental false` | Exit 0. |
+| Static build | `npm.cmd run build -- --webpack` with `AOD_EXPORT=1` and `NEXT_TELEMETRY_DISABLED=1` | Exit 0. |
+| Focused browser smoke | `.\.venv\Scripts\python.exe -B "$smoke/fixture.py" "$repo" "$web"` and `node "$smoke/smoke.mjs" "$smoke"` | Exit 0. Six scenarios passed on Chrome 158.0.8127.89. |
+
+The browser fixture and script live under `%TEMP%/aod-a17-check-41e924f19a8541e38bd0138d18b99c6b/smoke`. Chrome ran headless over DevTools against the exported app and a loopback Uvicorn fixture. The scenarios covered procurement preview with verified Blob bytes and a forbidden approval, named-manager approval with one event on duplicate click, stale preview and fresh-version approval, corrupt PDF, lost approval response recovery, and a visible generation failure with the payment block preserved.
+
+A supplemental screenshot run timed out during fixture startup before Chrome ran. A fresh loopback fixture in the sibling smoke-visual directory then passed the same six scenarios. The screenshot confirmed that Chrome displayed the draft page in the inline preview.
+
+**Next:** Resolve the A17 revision fields, evidence rules and publication authority, then implement and verify the revision workflow. A18 remains open.
+
+## 2026-12-07 — A17 revision workflow and acceptance
+
+**A17 VERIFIED.**
+- **Approved policy.** Sara approved editing supplier name, invoice number, PO number, currency, supplier-facing explanatory notes and requested corrective actions. Findings, item identifiers, expected and actual values, impacts, source references and invoice decisions stay immutable. Managers request revisions with a reason. Either named role can prepare edits. Only named managers publish, and approval is a separate operation. Confirmed supplier dispatch closes revisions.
+- **Implementation.** `audit/revisions.py` and `audit/store.py` add version-bound requests and immutable proposals, with editor name, role, time, changed fields and supporting references. The manager's request reason stays linked to the published version. Requests and publication add events to the existing append-only history. The service reuses the A15 renderer and staged file writer. It serializes requests, proposal changes and publication with SQLite's write lock. The exact current report and latest proposal protect against stale publication, and a repeated publish returns the already-published version.
+- **Evidence and failure behavior.** Factual assertions require document/page references from the original stored findings. These pinned references are available for validation even when the working package changes. Editors verify the asserted fact against the original evidence. The system holds no immutable PDF snapshot for independent content validation. If the stored evidence has no suitable citation, the field stays unverified. A report failure retains prior PDFs, approvals, findings, rejection and payment block. If the next file was placed before SQLite rolled back, edits are pinned until the same proposal is retried and the expected hash matches.
+- **Interface and future guard.** `api.py`, `audit/reports.py`, `report-review.tsx` and `report-revision.tsx` expose the request, prepare and publish steps in the existing report panel. The latest version requires separate preview and approval. A pending request blocks approval and supplier communication for its parent. `require_communication_eligible()` checks the current version and artifact inside the caller's transaction. The reserved `SUPPLIER_DISPATCH_CONFIRMED` audit event blocks all revision mutations. A19 owns recording dispatch.
+- **Tests.** The 12 new tests in `tests/test_report_revisions.py` cover editable and protected fields, citation requirements, a changed package file, role restrictions, stale proposals, concurrent publication, historical approvals, fresh approval, version inheritance, filesystem and database failure, conflicting files and the dispatch guard. Existing A14–A17 tests ran with these cases.
+- **Starting state.** The branch was `feature/sara/post-approval-actions` at `6c8063b994ab0fafc4102ad98996357eafe4202c`, with A14–A17 workspace changes and the expected local instructions. Used synthetic temporary databases and files. Live Ollama and integrated benchmark runs remain unverified.
+
+### A17 revision test record
+
+The backend ran on Windows 11 build 26300 with the project's Python 3.12.10 and pytest 9.2.0. Frontend checks used Node 26.13.1 and Next.js 16.3.0. The frontend copy under `%TEMP%/aod-a17-revision-08a93d0318d14750a16adc875578ed88/web` reused existing dependencies from the matching lockfile fixture.
+
+| Check | Exact command | Result |
+| --- | --- | --- |
+| Targeted backend | `.\.venv\Scripts\python.exe -B -m pytest -p no:cacheprovider -rA tests/test_report_revisions.py tests/test_report_preview.py tests/test_report_approval.py tests/test_discrepancy_reports.py tests/test_workflow_api.py tests/test_post_decision_actions.py tests/test_action_persistence.py` | 113 passed in 116.66 s, exit 0. One existing Starlette TestClient deprecation warning. |
+| Full backend regression | `.\.venv\Scripts\python.exe -B -m pytest -p no:cacheprovider -rA` | 161 passed in 145.54 s, exit 0. One existing Starlette TestClient deprecation warning. |
+| Frontend lint | `npm.cmd run lint` | Exit 0. |
+| TypeScript | `.\node_modules\.bin\tsc.cmd --noEmit --incremental false` | Exit 0. |
+| Static build | `npm.cmd run build -- --webpack` with `AOD_EXPORT=1` and `NEXT_TELEMETRY_DISABLED=1` | Exit 0. |
+| Browser revision smoke | `.\.venv\Scripts\python.exe -B "$smoke/fixture.py" "$repo" "$web"` and `node "$smoke/smoke.mjs" "$smoke"` | Exit 0. Five scenarios passed in Chrome 158.0.8127.89. |
+
+The loopback Uvicorn fixture and Chrome DevTools script live under `%TEMP%/aod-a17-revision-08a93d0318d14750a16adc875578ed88/smoke`. The browser exercised the communication block on a pending request, procurement preparation with a pinned citation, rejection of a superseded proposal, separate fresh-version approval, recovery from a failed publish and the confirmed-dispatch guard. The dispatch event was seeded only in the synthetic fixture.
+
+Roles and names remain self-declared. A request remains open until its new version is published. `git diff --check` exited 0 with the existing line-ending notices. The plan task IDs retain their established structure. A18 is open and awaits Sara’s confirmation.
+
+## 2026-12-07 — A18 local supplier email draft
+
+**A18 VERIFIED.**
+- **Starting point.** `feature/sara/post-approval-actions` at `6c8063b994ab0fafc4102ad98996357eafe4202c`, with A14–A17 work unstaged. The local upstream and preservation branch were checked in place. Reused the A17 report, revision and exact-version approval evidence.
+- **Acceptance evidence.** `audit/communication.py` requires a named manager or procurement reviewer to explicitly confirm one validated supplier email address for the exact approved report. It checks workstation scope, the recorded payment block, latest version, approval, PDF bytes and hash, and the absence of pending revision and dispatch. The standard email module produces an unsent local `.eml` with that exact PDF attachment. The report panel separates recipient confirmation, export, and guarded download. Export leaves the invoice decision, payment block and workflow status intact.
+- **Audit and recovery.** `audit/store.py` records the report tuple, recipient, actor, role, time and artifact SHA-256 in immutable communication history. The SQLite event migration preserves existing rows, keys, indexes and triggers, while retaining the manager guard for older event types. The exporter stages the file without overwriting an existing path and can adopt a matching file after a database rollback. Stale, conflicting or corrupted evidence fails closed.
+- **Policy boundary.** Each version retains its first confirmed recipient and canonical export. Replacement and resending have no approved business rules. The draft has a plain ASCII recipient and an unsent marker. A human supplies the sending account and sends through their mail application.
+
+## 2026-12-07 — A19 manual external dispatch confirmation
+
+**A19 VERIFIED.**
+- **Acceptance evidence.** Either named role can attest to actual external dispatch through a separate control. `api.py` and `audit/communication.py` recheck the current approved PDF, confirmed recipient, exact recorded export and its local bytes before recording the report and export hashes, reviewer, role, timestamp and optional reference. Receipt of an export response leaves dispatch unrecorded.
+- **Atomicity and guards.** SQLite commits the dispatch record and append-only event together. Concurrent or repeated confirmations converge on the first exact record. Failed audit writes roll back dispatch. The existing A17 revision guard recognizes the recorded event. The report panel closes revision and communication controls after dispatch, including recovery after a lost response. The record attests to human sending. It establishes no delivery status.
+- **Scope.** The batch changes `audit/communication.py`, `audit/reports.py`, `audit/store.py`, `api.py`, `report-communication.tsx` and `report-review.tsx`. Uses local storage and loopback testing. M4 owns controlled workflow transitions. A20 owns the complete report lifecycle evaluation.
+
+### A18–A19 test record
+
+Used Windows 11 build 26300, the project Python 3.12.10 environment and pytest 9.2.0. All cases used synthetic records and temporary files. `tests/test_report_communication.py` adds 18 cases for recipient validity and confirmation, exact email attachment, eligibility and role checks, missing or corrupted files, stale versions, concurrent operations, transaction rollback, migration compatibility and post-dispatch revision prevention. The shared audit-table migration warranted a full backend regression during this batch.
+
+| Check | Exact command | Result |
+| --- | --- | --- |
+| Targeted backend | `.\.venv\Scripts\python.exe -B -m pytest -p no:cacheprovider -rA tests/test_report_communication.py tests/test_report_revisions.py tests/test_report_preview.py tests/test_report_approval.py tests/test_discrepancy_reports.py tests/test_workflow_api.py tests/test_post_decision_actions.py tests/test_action_persistence.py` | 131 passed in 116.52 s, exit 0. One existing Starlette TestClient deprecation warning. |
+| Full backend regression | `.\.venv\Scripts\python.exe -B -m pytest -p no:cacheprovider -rA` | 179 passed in 147.69 s, exit 0. One existing Starlette TestClient deprecation warning. |
+| Frontend lint | `npm.cmd run lint` | Exit 0. |
+| TypeScript | `.\node_modules\.bin\tsc.cmd --noEmit --incremental false` | Exit 0. |
+| Static build | `npm.cmd run build -- --webpack` with `AOD_EXPORT=1` and `NEXT_TELEMETRY_DISABLED=1` | Exit 0. |
+| Focused browser smoke | `.\.venv\Scripts\python.exe -B "$smoke/fixture.py" "$repo" "$web"` and `node "$smoke/smoke.mjs" "$smoke"` | Exit 0. Five scenarios passed in Chrome 158.0.8127.89. |
+
+Frontend checks ran with Node 26.13.1 and Next.js 16.3.0 in `%TEMP%/aod-a18-a19-70e507b7229e4d8e9c2a15ce5c837541/web`, using existing dependencies and matching lockfiles. The sibling `smoke` directory holds the loopback Uvicorn fixture and Chrome DevTools script. The browser verified explicit procurement recipient confirmation, a downloadable draft with the exact export hash and no dispatch event, recovery after a lost dispatch response, revision closure after dispatch, and refusal of corrupt and ineligible requests.
+
+Workstation identities remain self-declared. Live Ollama and integrated benchmark runs remain unverified. The plan task IDs retain their established structure. The complete report lifecycle evaluation in A20 awaits Sara’s confirmation.
+
+## 2026-12-07 — A20 and M3 acceptance
+
+**A20 VERIFIED. M3 VERIFIED.** The connected test in `tests/test_report_lifecycle.py` starts with a pending synthetic verification and uses the workstation API through rejection, independent payment block, automatic PDF generation, preview, approval, revision, fresh approval, confirmed recipient, local email export and separate dispatch attestation. It compares the actual attachment to the exact approved PDF, reopens SQLite to verify both report versions and approvals, checks the audit sequence, and verifies that dispatch closes revisions.
+
+| Acceptance area | Supporting coverage |
+| --- | --- |
+| Rejection, payment block and automatic PDF | `test_api_block_and_hold`, `test_a15_automatic_pdf_fidelity_and_determinism`, and `test_bad_finding_stops_draft_without_affecting_block` |
+| Finding fidelity, citations and missing fields | `test_a14_exact_finding_projection`, PDF determinism and the connected lifecycle test |
+| Preview, revision history and exact-version approval | `test_newer_version_invalidates_an_older_preview_and_keeps_approval_history` and `test_revision_api_preserves_findings_and_history` |
+| Confirmed recipient, exact attachment and separate dispatch | `test_email_attachment_and_dispatch_are_separate_api_operations` and the connected lifecycle test |
+| Unauthorized, stale, duplicate and concurrent operations | Role and ownership checks in the approval and communication suites, proposal compare-and-swap, and concurrent publication, export and confirmation tests |
+| Recovery, corrupted artifacts and persistence | PDF and publication rollback tests, corrupted PDF and email tests, dispatch audit rollback, and the connected read-only SQLite reopen |
+| Benchmark write isolation | `test_benchmark_database_stays_outside_action_storage`, `test_migration_keeps_legacy_decisions_and_ignores_benchmark`, and workstation scope checks in the API suites |
+
+| Check | Command and result |
+| --- | --- |
+| Full backend regression | `.\.venv\Scripts\python.exe -B -m pytest -p no:cacheprovider -rA`. **180 passed in 189.47 s**, exit 0. One existing Starlette TestClient deprecation warning. Windows 11, Python 3.12.10 and pytest 9.2.0. |
+| Connected Chrome lifecycle | Started the loopback fixture with `.\.venv\Scripts\python.exe -B "$smoke/fixture.py" "$repo" "$web"` and ran `node "$smoke/smoke.mjs" "$smoke"`. **Four checkpoints passed**, exit 0, on Chrome 158.0.8127.89. The fixture and script are under `%TEMP%/aod-a20-933c736282d34c7b9d43175ddd8a1fa7/smoke`. |
+| Frontend build evidence | All 32 frontend source, asset and configuration files matched the A18–A19 static build copy by hash. Reused its passing lint, TypeScript and static build results. |
+
+Chrome verified rejection through version 1 approval, evidenced revision through fresh version 2 approval, download of the local version 2 email draft with its recorded hash before dispatch, and a separate simulated dispatch attestation that persisted after reload and closed revisions. This satisfies the M3 exit criteria of approved report export and recorded manual dispatch.
+
+The evaluation used synthetic records and local PDF and email artifacts. No external email was sent. The record represents a human attestation of sending and establishes no delivery status. Reviewer identities remain self-declared. Factual edits use pinned citation coordinates and rely on the editor to check original evidence. The first confirmed recipient stays fixed per report version. Recipient replacement and resending remain unresolved outside A20. Live Ollama and integrated benchmark runs remain unverified. A21 is open pending Sara’s confirmation.
