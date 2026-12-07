@@ -1,16 +1,16 @@
 # Agent on Duty — Business workflow and architecture reference
 
-**Version:** 2.1 | **Updated:** 2026-12-07 | **Status:** Local workflow status and transition history implemented through dispatch.
+**Version:** 2.2 | **Updated:** 2026-12-07 | **Status:** Local workflow through dispatch attestation implemented and verified on synthetic workstation cases in A35.
 
 ## 1. Scope and existing integration
 
 The existing workflow takes a document package through extraction, RAG or OKF retrieval, verification and an audited recommendation. PO means purchase order, GR means goods receipt, and MSA means master service agreement. The new workflow starts from a saved workstation verification and ends at local payment authorization, internal review or confirmed supplier dispatch. Existing verification ID identifies the workflow record.
 
-A03 mapped `audit/store.py` and its human-only `approve()` decision writer, `api.py` and the Next.js decision surfaces, legacy Streamlit's direct call to `approve()`, and `schemas.py` finding and source evidence. Reuse these interfaces. Keep benchmark runs and benchmark databases outside downstream workflow writes. Uploads, queue, pipeline.py, extraction and retrieval stay outside MVP changes.
+A03 mapped `audit/store.py` and its human-only `approve()` decision writer, `api.py` and the Next.js decision surfaces, legacy Streamlit's direct call to `approve()`, and `schemas.py` finding and source evidence. The implementation reuses these interfaces and keeps benchmark runs and benchmark databases outside downstream workflow writes. Uploads, queue, pipeline.py, extraction and retrieval remain existing team functionality. See the [Section 5 architecture and limitations](agent_on_duty_architecture.md) for the component map and local launch procedure.
 
 ## 2. Human decisions and permissions
 
-Use a manager/procurement role picker and a required reviewer name. Both are simulated, self-declared and unauthenticated. The backend validates role values and operation permissions on every consequential request. These checks enforce the demo workflow and provide no identity or user access guarantees. Next.js is the primary workflow UI. Legacy Streamlit must use the same guards or disable consequential controls. The agent can only recommend.
+Use a manager/procurement role picker and a required reviewer name. Both are simulated, self-declared and unauthenticated. The backend validates role values and operation permissions on every consequential request. These checks enforce the demo workflow and provide no identity or user access guarantees. Next.js is the primary workflow UI. Legacy Streamlit directs manager decisions, payment confirmation and retries to the guarded web workstation. The agent can only recommend.
 
 | Operation | Manager | Procurement |
 | --- | --- | --- |
@@ -165,6 +165,6 @@ The existing verification pages use the workstation workflow list, detail and hi
 
 ## 6. Evaluation and scope history
 
-A35 should cover clean and flagged approval, missing or unreliable invoice data, rejection with draft, override hold, report edits and fresh approval, export and separate dispatch, invalid roles/transitions, partial failure and concurrent retries, duplicate authorization checks, legacy compatibility and benchmark write isolation. Record actual outcomes on the tested commits. The benchmark baseline is main after Area 5 and Navya OCR merge. The demo baseline adds the merged post-approval PR. Keep benchmark conditions fixed and validate before claiming compatibility.
+A35 passed EV01–EV12, the 192-test backend regression and six connected Chrome checkpoints. The synthetic lifecycle verified the local workflow through separate dispatch attestation. The [evaluation record](agent_on_duty_evaluation.md) gives the tested commit, commands, results and limits. Integrated RAG/OKF evaluation remains NOT RUN. The benchmark baseline is main after Area 5 and Navya OCR merge. The integrated demo baseline adds the merged post-approval PR.
 
 The December 3 design considered authenticated accounts, a separate case and immutable invoice revision model, scheduled action recovery and correction-specific retrieval. December 6 team feedback supersedes those proposals. A27–A33 and A36 are deferred. Correction upload validation, immutable input revisions, new queue jobs, correction-specific retrieval, stale-cache isolation across corrections and new correction decisions are outside the retained test scope. An optional link between verification records may follow essential tests and provides provenance only. Preserve original evidence, decisions, report versions and workflow events within the retained scope.

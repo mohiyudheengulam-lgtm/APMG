@@ -46,6 +46,10 @@ def test_api_confirmed_flagged_and_clean(http):
         assert action["ledger"]["outcome"] == "PAYMENT_AUTHORIZED"
         assert action["ledger"]["amount"] == "102.3000"
         assert (action["type"], action["status"], action["attempt_count"]) == ("AUTHORIZE_PAYMENT", "DONE", 1)
+        if not flagged:
+            workflow = client.get(f"/api/workflows/{vid}")
+            assert workflow.status_code == 200
+            assert workflow.json()["status"] == "RESOLVED"
     with store.connect(db) as con:
         assert {r[0] for r in con.execute("SELECT amount FROM payment_ledger")} == {"102.3000"}
 

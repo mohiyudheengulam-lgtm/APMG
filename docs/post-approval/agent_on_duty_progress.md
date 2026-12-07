@@ -1,6 +1,6 @@
 # Agent on Duty --- Progress and evidence log
 
-**Updated:** 2026-12-07. **Current checkpoint:** M4 verified.
+**Updated:** 2026-12-07. **Current checkpoint:** A38 demo and handover prepared. **A38:** IN_PROGRESS pending final candidate and PR readiness review.
 
 ## Status summary
 
@@ -91,7 +91,10 @@ Individual implementation, testing, documentation and handover deadline: **15 De
 | A24 | VERIFIED — workstation workflow list, detail and history API |
 | A25 | VERIFIED — filterable verification views, role controls and browser checks |
 | A26 | VERIFIED — full backend regression and connected browser lifecycle passed |
-| A34–A35, A37–A38 | OPEN |
+| A34 | VERIFIED — EV01–EV12 inputs, expected outcomes and procedures recorded |
+| A35 | VERIFIED — EV01–EV12, final backend regression and connected browser/demo passed |
+| A37 | VERIFIED — Section 5 architecture, local launch, evaluation and limitations documented |
+| A38 | IN_PROGRESS — durable demo passed, final candidate and PR readiness pending |
 | A27–A33, A36 | DEFERRED |
 
 A21–A26 are verified. Navya’s OCR merge gates review of the extraction series. Both Area 5 and Navya’s merges gate the integrated benchmark baseline and coordination of any future rebase. Recipient replacement, resending, dispute closure and authorization replacement await separate policy decisions.
@@ -595,3 +598,37 @@ Environment uses the existing Windows project Python environment and local synth
 | Connected Chrome lifecycle | `node "$smoke/run.mjs" "$smoke" "$repo" "$fixture/web"` | Six checkpoints passed. Exit 0. |
 
 A26 and M4 are VERIFIED. The full backend regression and connected browser check verified persisted status and append-only history across the in-scope workflow. No application or frontend source changes were required for A26.
+
+## 2026-12-07 — M4 publication checkpoint
+
+Published `02f8e15da804b5f44d3826b36ca36ba38dd26301` on `feature/sara/post-approval-actions`. The commit contains 26 files. The normal push succeeded, and the remote branch was verified at that exact commit. `communication.py` had no staged or unstaged content differences. The personal instructions remain untracked and the existing `packed-refs.lock` was preserved.
+
+M4 remains VERIFIED based on 192 passing backend tests, six passing connected Chrome checkpoints, and the applicable A25 lint, TypeScript and static build checks. A34 is the next unfinished task, pending confirmation.
+
+## 2026-12-07 — A34 reproducible evaluation design
+
+A34 is VERIFIED on the design baseline `02f8e15da804b5f44d3826b36ca36ba38dd26301` on `feature/sara/post-approval-actions`. Sara approved EV01–EV12. The [evaluation design](agent_on_duty_evaluation.md) records the existing fixture inputs, human actions, pass criteria, evidence and commands for all twelve scenarios. It reuses the A26 acceptance map and historical M1–M4 evidence, including the 192 passing backend tests. The design includes a supplemental read for the clean approval status and records the browser/demo, source-evidence, synthetic dispatch, concurrency and integrated benchmark limits.
+
+Checked the scenario selectors and inputs against the existing test sources. A35 results remain **NOT RUN under A35**. Corrected invoice scenarios and workflow KPI measurement remain **DEFERRED**. A35 is OPEN. No tests or benchmark commands were executed during A34.
+
+## 2026-12-07 — A35 final individual workflow evaluation
+
+A35 is VERIFIED on `feature/sara/post-approval-actions` at `02f8e15da804b5f44d3826b36ca36ba38dd26301` with an uncommitted four-line assertion in the existing `test_api_confirmed_flagged_and_clean`. The test reads the clean approval workflow through the detail API and checks the persisted `RESOLVED` status. All EV01–EV12 passed. One final full backend run using `.\.venv\Scripts\python.exe -B -m pytest -p no:cacheprovider -rA --basetemp <fresh-run-root>/pytest` passed 192 tests in 162.06 s, exit 0, with the existing Starlette TestClient deprecation warning. The same run covered all 25 A34 selectors, including 38 concrete cases. No scenario tests were run twice.
+
+Recovered the original A25 runner and build used for A26. Matched 32 source, asset, configuration and dependency files and verified the dependency lock against installed metadata. The connected synthetic Chrome demo passed six checkpoints, exit 0. Read-only inspection verified the approved v2 attachment in the downloaded unsent .eml and one persisted attestation with seven history transitions. Commands, environment, hashes, scenario verdicts and artifact locations are recorded in the [evaluation document](agent_on_duty_evaluation.md).
+
+Historical M1–M4 evidence remains separate from A35. Integrated RAG/OKF evaluation is NOT RUN. Corrected invoice processing and workflow KPI measurement are DEFERRED. A37 remains OPEN.
+
+## 2026-12-07 — A37 architecture and limitations
+
+A37 is VERIFIED. The [Section 5 architecture](agent_on_duty_architecture.md) documents the existing verification pipeline and the individual post-verification services, the human decision and report lifecycle, API and frontend integration, persistence and recovery, benchmark isolation and integration dependencies. It includes Mermaid architecture and workflow diagrams, source references, local setup and launch commands and the A35 evidence. The plan status header and [business workflow](agent_on_duty_business_workflow.md) now reflect the implemented and evaluated scope.
+
+Checked launch commands against existing repository configuration and setup documentation, checked the architecture's relative links and Mermaid blocks, and checked the documentation diff. The A35 test assertion and evaluation document match their pre-A37 hashes. No tests, app launches or benchmarks ran during A37. Integrated evaluation remains NOT RUN. Corrected invoice processing and workflow KPI measurement remain DEFERRED. A38 is OPEN.
+
+## 2026-12-07 — A38 demo and handover preparation
+
+A38 remains IN_PROGRESS. The [handover](agent_on_duty_handover.md) contains exact Windows setup, synthetic fixture reset, the two guided scenarios, A35 evidence, integration checks, diff review and a draft PR description. Added `scripts/post_approval_demo/serve.py` and `check.mjs`, reusing the A35 fixtures and browser flow in a fresh loopback workspace.
+
+The offline lockfile install and fresh Next.js static webpack build passed. The durable demo passed six Chrome checkpoints, exit 0. Read-only SQLite and MIME checks confirmed the two ledger outcomes, both approved report versions, exact v2 attachment and one attestation. The first reset hash check hit a Windows file lock. After the fixture server stopped, the existing-directory launch was refused and SQLite bytes stayed equal. The historical 192-test regression was reused.
+
+Reviewed the candidate against `7e8e9a91be6faf44eeb8f07bc2708a75d01def6c` and the published M4 checkpoint `02f8e15da804b5f44d3826b36ca36ba38dd26301`. The A35 assertion, evaluation evidence and A37 architecture hashes were preserved. The pre-existing `communication.py` status entry has no content diff. Generated outputs and the untracked personal instructions are outside the candidate. No files were staged. Final checkpoint selection, integration validation and PR approval remain pending.

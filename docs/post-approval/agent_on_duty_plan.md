@@ -1,6 +1,6 @@
 # Agent on Duty --- Individual development plan
 
-**Version:** 1.1 | **Updated:** 2026-12-06 | **Owner:** Sara | **Status:** Team-approved MVP scope. Implementation and runtime verification are pending.
+**Version:** 1.2 | **Updated:** 2026-12-07 | **Owner:** Sara | **Status:** Team-approved MVP implemented and verified on synthetic workstation cases through A35. Integrated benchmark and handover remain pending.
 
 ## Objective and scope
 
