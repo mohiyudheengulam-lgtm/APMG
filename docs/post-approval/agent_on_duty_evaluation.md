@@ -261,3 +261,47 @@ The runner, read-only checker, logs, build manifests and local demo artifacts re
 | Canonical and downloaded .eml | `6257c12db8cccd12fa6aec190d6fdcb16610d3a2cc8f0c4c93e2fd30a75a0c88` |
 
 **Separate integrated evaluation — NOT RUN.** A35 verifies the individual local workflow. Live extraction, live Ollama, actual email sending and delivery, and integrated RAG/OKF compatibility were outside the execution scope. Corrected invoice processing and workflow KPI measurement remain **DEFERRED**.
+
+## A38 Stream A — integrated validation (2026-12-07)
+
+**Snapshot.** Local `feature/sara/post-approval-integration` at merge commit `a72f842cf2251ac845735364b7958e474ff9694a`, with first parent `92341f2c31bbc9ee8fb9c36cd3e95a9781b6ccb1` (confirmed main with PRs #8/#9) and second parent `f6b5eb001d2d8843bd88899b126d3d8e5892573a` (published individual candidate). The test snapshot also includes the unstaged synthetic `tests/test_post_approval_integration.py` (SHA-256 `270a143119bd037f3e3518c49f8dee49758aa900f364cd2e202c26a8a612975f`). Documentation was updated after validation. The team's 112-test main result and the earlier A35/A38 individual evidence are separate.
+
+**Environment.** Windows 11 build 26300, Python 3.12.10, SQLite 3.49.1, pytest 9.2.0, FastAPI 0.162.0, Starlette 1.10.0, httpx 0.28.1, PyMuPDF 1.28.2, Pydantic 2.14.2, Uvicorn 0.54.0, Node 26.13.1, Next.js 16.3.0 and Chrome 158.0.8127.89. The original virtual environment supplied installed Python dependencies. `PYTHONPATH` directed imports to the isolated worktree, verified using the resolved `audit/store.py` path. Retrieval path and effective mode are **NOT APPLICABLE** to the seeded workflow, cross-component test and browser demo.
+
+| Integrated check | Actual result |
+| --- | --- |
+| Full backend, including EV01–EV12 | **257 passed in 165.09 s, one warning**. One run covered all 25 approved selectors (38 concrete cases), migrations, decision and retry safety, report/communication lifecycle and duplicate guards. |
+| Calculator-to-report with OCR audit | PASS within the full regression. Synthetic split invoice lines with an unpriced PO produce expected 8, actual 10 and unknown impact. Rejection persisted the payment block, both seeded OCR audit fields and the manager decision. The v1 preview hash matched and its PDF rendered both invoice page references and the receipt citation. |
+| Benchmark write isolation | PASS within the full regression. The API guard rejected writes with an unchanged benchmark database. Both `bench` and manifest-marked `app` schema fixtures stayed outside workflow migration. |
+| Locked npm install | PASS, 35.35 s. Offline cache installed 397 locked packages. Existing ESLint deprecation and resolver install-script coverage notices. |
+| Frontend lint / TypeScript | PASS, 10.39 s / 3.93 s. |
+| Fresh static build | PASS, 35.78 s. |
+| Durable Chrome demo | PASS, six checkpoints, 6.89 s. Clean approval, rejection/revision, exact approved attachment and separate dispatch with persisted history. |
+
+The backend, frontend and Chrome checks exited 0. The loopback server was stopped after Chrome finished. The backend reported the existing Starlette TestClient deprecation warning about httpx. The merge and worktree setup emitted a message about the pre-existing `packed-refs.lock` and completed successfully. The lock remained unchanged.
+
+Reproduction from PowerShell, with `$original` set to the original checkout and `$wt` to the integration worktree. Use a fresh run directory. The actual evidence root is `%TEMP%/aod-a38-integrated-f6b5eb0`, with `backend.log`, `frontend-times.log`, `browser.log` and `browser-times.log`.
+
+```powershell
+$run = Join-Path $env:TEMP ('aod-a38-validation-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $run | Out-Null
+$py = Join-Path $original '.venv/Scripts/python.exe'
+Set-Location $wt
+$env:PYTHONPATH = Join-Path $wt 'src'
+$env:AOD_HOME = Join-Path $run 'backend-home'
+& $py -B -m pytest -p no:cacheprovider -rA --basetemp (Join-Path $run 'pytest')
+Push-Location web
+npm.cmd ci --offline --no-audit --no-fund
+$env:NEXT_TELEMETRY_DISABLED = '1'
+$env:AOD_EXPORT = '1'
+npm.cmd run lint
+.\node_modules\.bin\tsc.cmd --noEmit --incremental false
+npm.cmd run build -- --webpack
+Pop-Location
+# Stop with Ctrl+C after the second-terminal browser check.
+& $py -B scripts/post_approval_demo/serve.py --run-dir (Join-Path $run 'demo') --web-out (Join-Path $wt 'web/out')
+# Second terminal, from $wt, with $run set to the same directory:
+node scripts/post_approval_demo/check.mjs (Join-Path $run 'demo')
+```
+
+**Compatibility and limits.** The combined store retains the workstation-only migration and atomic workflow writes. Its only content changes from the individual candidate are `ocr_metrics` and `retrieved_evidence` in JSON serialization. Calculation, extraction, retrieval and benchmark runner match merged main. Benchmark write isolation is a synthetic assertion. No live comparative benchmark, live OCR/LLM run, actual payment or external dispatch was performed. The team still needs to confirm how finished runs with OCR warnings should be handled operationally. Corrected invoice processing, workflow KPIs and the preserved extraction/citation series remain outside Stream A. A38 remains IN_PROGRESS pending final PR readiness approval.

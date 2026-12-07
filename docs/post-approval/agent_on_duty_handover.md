@@ -2,7 +2,7 @@
 
 **A38 IN_PROGRESS · 2026-12-07**
 
-Feature branch `feature/sara/post-approval-actions`. Published M4 checkpoint `02f8e15da804b5f44d3826b36ca36ba38dd26301`. This handover includes the uncommitted A35 clean-approval assertion and the A34–A38 documentation and demo work.
+Feature branch `feature/sara/post-approval-actions`. Published M4 checkpoint `02f8e15da804b5f44d3826b36ca36ba38dd26301`. The A35 assertion, initial evaluation, architecture and demo were published in the individual candidate. The integration snapshot is recorded below.
 
 ## Setup and launch
 
@@ -89,11 +89,11 @@ The focused run used the commands above with the existing Python environment. Te
 
 ## Diff review and integration
 
-Reviewed against approved feature base `7e8e9a91be6faf44eeb8f07bc2708a75d01def6c` and the published M4 checkpoint. The feature delta consists of the previously verified API, SQLite services, workflow UI and tests, plus the workflow documentation and synthetic demo. Beyond the published checkpoint, the application has no content changes. `communication.py` has a pre-existing worktree status entry with zero content diff. The unpublished test delta is the four-line A35 persisted-status assertion. New review candidates are the evaluation and architecture documents, this handover and the two demo scripts, alongside the existing plan, workflow and progress updates.
+Reviewed against approved feature base `7e8e9a91be6faf44eeb8f07bc2708a75d01def6c` and the published M4 checkpoint. The feature delta consists of the previously verified API, SQLite services, workflow UI and tests, plus the workflow documentation and synthetic demo. Beyond the published checkpoint, the application has no content changes. `communication.py` has a pre-existing worktree status entry with zero content diff. The individual candidate includes the four-line A35 persisted-status assertion. New review candidates are the evaluation and architecture documents, this handover and the two demo scripts, alongside the existing plan, workflow and progress updates.
 
 No SQLite, PDF, .eml, browser profile, build output or dependency artifacts appeared in the candidate diff. Review of changed text and fixture contents found no confidential business inputs, and a targeted scan found no common credential signatures. The personal `docs/discrepancy_resolution/agent_on_duty_instructions.md` is untracked and excluded from the intended change. The index is empty of staged changes.
 
-A38 remains **IN_PROGRESS**. The final candidate checkpoint, integration base and PR readiness review are pending. Coordinate with Area 5 and Navya's OCR integration, then validate the agreed main baseline and the integrated post-approval demo. On that exact candidate, recheck the diff, targeted workflow and full backend regression, frontend and connected demo, and benchmark isolation. The team's fair Path A/Path B comparison is a separate integrated run on its agreed frozen baseline with matched inputs, model and settings. PR creation and Git operations require separate authorization.
+A38 remains **IN_PROGRESS** pending final PR readiness approval. Stream A merged confirmed main `92341f2c31bbc9ee8fb9c36cd3e95a9781b6ccb1` and published candidate `f6b5eb001d2d8843bd88899b126d3d8e5892573a` in that parent order at local commit `a72f842cf2251ac845735364b7958e474ff9694a` on `feature/sara/post-approval-integration`. Integrated validation covered 257 backend tests in 165.09 s, including EV01–EV12, the focused synthetic calculator-to-report/OCR audit check and benchmark isolation. Lint, TypeScript, a fresh locked static build and all six Chrome checkpoints passed. The [integrated evaluation record](agent_on_duty_evaluation.md#a38-stream-a--integrated-validation-2026-12-07) identifies the unstaged test and exact commands. Confirm the finished-run OCR warning policy during readiness review. The team's comparative Path A/Path B run remains separate on its agreed frozen baseline.
 
 Known limits include self-declared identities, workstation-only duplicate matching, mutable source files and a fixed recipient per report version. Ledger entries are local. Dispatch is a human attestation. Delivery, real payment, live extraction, live Ollama and integrated RAG/OKF compatibility were outside this demo. Correction processing (A27–A33) and workflow KPI measurement (A36) are deferred. See the [architecture](agent_on_duty_architecture.md), [workflow rules](agent_on_duty_business_workflow.md), [plan](agent_on_duty_plan.md) and [progress log](agent_on_duty_progress.md).
 
@@ -103,6 +103,6 @@ Known limits include self-declared identities, workstation-only duplicate matchi
 
 **Summary** — Add manager decision actions, an audit-backed local payment ledger, and controlled workstation status and history. Rejection generates a discrepancy PDF. Supplier communication requires exact-version report approval, confirmed recipient, local draft export and separate human dispatch attestation. Use the included synthetic demo to exercise authorization and rejection through dispatch without running verification models.
 
-**Validation** — A35 recorded 192 passing backend tests, EV01–EV12 passes and six passing Chrome checkpoints. A38 ran the durable isolated demo against a fresh static build. Add final candidate and integrated validation results once the team agrees the integration baseline.
+**Validation** — On merge `a72f842cf2251ac845735364b7958e474ff9694a` with the focused synthetic test, 257 backend tests passed, including EV01–EV12, merged calculator-to-report and OCR audit persistence, and benchmark isolation. Frontend lint, TypeScript, fresh locked static build and six Chrome demo checkpoints passed. The historical individual run recorded 192 backend passes. Review the shared store for the two added OCR audit fields and preserved workstation transaction guards.
 
 **Scope** — Workstation workflow only. Benchmark workflow-write isolation is covered by synthetic tests. Integrated RAG/OKF evaluation, corrected invoice processing, payment execution and email delivery are outside this evidence.

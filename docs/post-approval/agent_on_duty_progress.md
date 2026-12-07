@@ -1,6 +1,6 @@
 # Agent on Duty --- Progress and evidence log
 
-**Updated:** 2026-12-07. **Current checkpoint:** A38 demo and handover prepared. **A38:** IN_PROGRESS pending final candidate and PR readiness review.
+**Updated:** 2026-12-07. **Current checkpoint:** A38 Stream A integrated validation passed locally. **A38:** IN_PROGRESS pending final PR readiness approval.
 
 ## Status summary
 
@@ -94,7 +94,7 @@ Individual implementation, testing, documentation and handover deadline: **15 De
 | A34 | VERIFIED — EV01–EV12 inputs, expected outcomes and procedures recorded |
 | A35 | VERIFIED — EV01–EV12, final backend regression and connected browser/demo passed |
 | A37 | VERIFIED — Section 5 architecture, local launch, evaluation and limitations documented |
-| A38 | IN_PROGRESS — durable demo passed, final candidate and PR readiness pending |
+| A38 | IN_PROGRESS — Stream A integrated checks passed, final PR readiness approval pending |
 | A27–A33, A36 | DEFERRED |
 
 A21–A26 are verified. Navya’s OCR merge gates review of the extraction series. Both Area 5 and Navya’s merges gate the integrated benchmark baseline and coordination of any future rebase. Recipient replacement, resending, dispute closure and authorization replacement await separate policy decisions.
@@ -632,3 +632,61 @@ A38 remains IN_PROGRESS. The [handover](agent_on_duty_handover.md) contains exac
 The offline lockfile install and fresh Next.js static webpack build passed. The durable demo passed six Chrome checkpoints, exit 0. Read-only SQLite and MIME checks confirmed the two ledger outcomes, both approved report versions, exact v2 attachment and one attestation. The first reset hash check hit a Windows file lock. After the fixture server stopped, the existing-directory launch was refused and SQLite bytes stayed equal. The historical 192-test regression was reused.
 
 Reviewed the candidate against `7e8e9a91be6faf44eeb8f07bc2708a75d01def6c` and the published M4 checkpoint `02f8e15da804b5f44d3826b36ca36ba38dd26301`. The A35 assertion, evaluation evidence and A37 architecture hashes were preserved. The pre-existing `communication.py` status entry has no content diff. Generated outputs and the untracked personal instructions are outside the candidate. No files were staged. Final checkpoint selection, integration validation and PR approval remain pending.
+
+## 2026-12-07 — A38 publication and integration readiness
+
+**A38 IN_PROGRESS.** Read-only `git ls-remote` confirmed `origin/feature/sara/post-approval-actions` at published individual candidate `f6b5eb001d2d8843bd88899b126d3d8e5892573a`. Remote `main` is exactly the original pinned baseline `7e8e9a91be6faf44eeb8f07bc2708a75d01def6c`. There are zero changed files on main since that pin and no current main drift against the candidate. Neither required contribution is in main. GitHub API pull, files and compare GETs confirmed both PR heads are ahead of the same baseline.
+
+| PR | Remote status | Head and prospective overlap |
+| --- | --- | --- |
+| [#8 Area 5](https://github.com/mohiyudheengulam-lgtm/APMG/pull/8) | Open, non-draft, unmerged. No landed merge commit. | `5bb2165530996a54b6084c86ba09977d92f59844`, three commits ahead. Changes `retrieval/path_a.py`, `tools/calc.py` and adds `test_batch_embedding.py`, `test_calc_edge_cases.py`, `test_calc_round2.py`, `test_chunking.py`. No direct file overlap with the candidate or preserved series. Calculator changes can alter saved findings and source references, and Path A changes affect retrieval behavior and performance. |
+| [#9 OCR](https://github.com/mohiyudheengulam-lgtm/APMG/pull/9) | Open, non-draft, unmerged. No landed merge commit. | `dca09c60304d3c20d74e53abcebd3cd0a8bceef6`, one commit ahead. The sole direct file overlap with the candidate is `src/agent_on_duty/audit/store.py`. PR #9 adds `ocr_metrics` and `retrieved_evidence` to `audit_record()`. Retain those audit fields alongside workstation persistence and migration. |
+
+PR #9's other paths are `README.md`, `SETUP.md`, `docs/TEAM_MANUAL.md`, `docs/benchmark-validation.md`, `scripts/evaluate.py`, `scripts/run_benchmark.py`, `scripts/run_ocr_sensitivity.py`, `src/agent_on_duty/agent/react.py`, `extraction/extract.py`, `pipeline.py`, `retrieval/path_a.py`, `retrieval/path_b.py` (the last four under `src/agent_on_duty/`), and `tests/test_agent.py`, `test_benchmark_validation.py`, `test_ocr_failure_handling.py`, `test_okf_bundle_generation.py`, `test_path_b.py` and `test_path_b_retrieval.py` (all under `tests/`). Both pending PRs touch Path A `build_docs()`. Review their combined retrieval changes in the team integration. The PR API also returned synthetic test-merge SHAs. Neither is evidence of a landed merge.
+
+**Preserved extraction and citation work.** Local `fix/incomplete-verification` still points to `81c51df64cd10e04f84a58f0d36ba4d166831afd`. Remote `fix/incomplete-verification` is `85f1c4a6e69f8f5c2f98e6232d65153cb2eeb5fd`. The three preserved commits remain on the local branch and outside the published post-approval candidate. Main has no new changes affecting them since A02. Prospective OCR review points are:
+
+- `378010cd328d53b33be8b50bbaf7dde4a9d7a1ac` — `pipeline.py` and `retrieval/path_b.py` overlap. Review the completeness gate and text fallback together with OCR metrics, warnings and Path B conversion changes.
+- `c19d8909e0e4d3ef2f17c99fcda95ea29f9169ca` — OCR changes page extraction and metadata in `extraction/extract.py`. Retain physical row and surcharge citations and check the resulting Area 5 findings.
+- `81c51df64cd10e04f84a58f0d36ba4d166831afd` — OCR alters `_record_concept()` and `tests/test_path_b.py`. Combine structured row/page citations with OCR metadata and text, and retain both sets of Path B checks.
+
+**Recommended next step.** Wait for the team-reviewed Area 5 and OCR contributions to land, then confirm their landed commits on main and agree the frozen integration baseline. With separate authorization, integrate the published candidate on a separate integration branch, preserve both audit behaviors, and validate the full backend, frontend and connected demo plus benchmark write isolation on that exact snapshot. Review the three preserved commits separately against merged OCR before any publication of that series. A35 and A38 synthetic evidence remains valid for the individual candidate. Integrated validation and PR readiness approval remain pending. Only this progress log was edited. No tests or Git mutations were performed.
+
+## 2026-12-07 — A38 merged baseline assessment
+
+**A38 IN_PROGRESS.** Ran `git -c maintenance.auto=false -c gc.auto=0 -c fetch.prune=false -c fetch.pruneTags=false fetch --no-auto-maintenance --no-prune --no-prune-tags origin`. The existing zero-byte `packed-refs.lock` retained its SHA-256 and modification time. GitHub PR metadata, first-parent history and merge ancestry confirm both required contributions on fetched and remote `main` at `92341f2c31bbc9ee8fb9c36cd3e95a9781b6ccb1`. The local branch and published `origin/feature/sara/post-approval-actions` remain at `f6b5eb001d2d8843bd88899b126d3d8e5892573a`.
+
+| PR | Landed merge on main | Merged head |
+| --- | --- | --- |
+| [#8 Area 5](https://github.com/mohiyudheengulam-lgtm/APMG/pull/8) | `92341f2c31bbc9ee8fb9c36cd3e95a9781b6ccb1` | `5bb2165530996a54b6084c86ba09977d92f59844` |
+| [#9 OCR](https://github.com/mohiyudheengulam-lgtm/APMG/pull/9) | `c9d9ae9a92b5e610b04d0000264536c7444c3bb3` | `f1e72dda47b57a4047fabee5c95269b6db46ea0c` |
+
+### Stream A — Post-approval integration
+
+- **Store and persistence.** The landed diff from `7e8e9a91be6faf44eeb8f07bc2708a75d01def6c` has 24 paths. `src/agent_on_duty/audit/store.py` is the only direct overlap with the published candidate. Main adds `ocr_metrics` and `retrieved_evidence` to `audit_record()`, backed by defaults in `AgentRun`. This addition is to JSON audit serialization. Main leaves SQLite schema, `connect()`, recommendation insertion and `approve()` unchanged from the pin. The candidate changes those persistence paths and retains the audit serializer. A clean textual integration is plausible. Review the shared file even if Git resolves it automatically. Preserve both OCR fields, additive workstation migrations, the atomic decision/sign-off/action-intent/status write and preservation of the committed decision when later actions or JSON projection fail.
+- **Calculator and report input.** Area 5 preserves the `Finding` and `SourceRef` schemas. Grouped quantities, rounded totals, unknown monetary impact and multiple source references can change saved evidence. The report consumes saved findings and supports missing values and multiple citations. Exercise a merged-calculator recommendation through render and preview, including split lines, an unknown impact and source-page fidelity. Payable amount remains independently manager-confirmed. OCR evidence loss is exposed in audit data and verification notes. Current workstation eligibility uses a finished run and a recommendation, plus human decision controls. Confirm the team accepts that policy for OCR warnings before claiming readiness for those inputs.
+- **Benchmark isolation.** The landed runner still writes `manifest.json` before using `RecommendationWriter`. The candidate requires the canonical workstation DB path and no manifest before applying workflow migrations or allowing workstation writes, including the edge case of benchmark tag `app`. PR #9's last change since the previous readiness check was in `scripts/run_benchmark.py`. Preserve the merged manifest and OCR audit checks. Validate the isolation guard with disposable stores and distinct roots and tags. Keep real benchmark output separate from workstation data.
+- **Integration strategy.** With separate authorization, create an isolated integration branch from the confirmed main SHA and merge the exact published candidate there, keeping the published branch and preservation branch intact. Inspect the combined `audit/store.py` and the landed Path A result from #8/#9. Record the resulting integration SHA for validation and review.
+- **Minimum integrated validation.** Run one full backend regression at the combined SHA and reuse its results for EV01–EV12 and the merged calculator, OCR and retrieval checks it covers. Confirm legacy migration and reopening preserve decisions and history, duplicate/retry behavior stays idempotent, and manifest-marked stores keep workflow writes and schema changes out. Inspect a saved audit containing both new OCR fields and a generated report with merged calculator findings, adding a focused fixture check only if absent from the regression. Build the locked frontend and run the durable Chrome demo against the combined backend. Record commands, hashes, environment and actual results. Keep the team's matched Path A/Path B benchmark on its agreed frozen main as a separate validation. The A35 192-test result, EV01–EV12 and A38 demo evidence remain evidence for the individual candidate only.
+
+### Stream B — Preserved extraction and citation commits
+
+Local `fix/incomplete-verification` remains at `81c51df64cd10e04f84a58f0d36ba4d166831afd`. The three commits remain separate from the published workflow candidate.
+
+| Commit | Classification against merged OCR | Assessment |
+| --- | --- | --- |
+| `378010cd328d53b33be8b50bbaf7dde4a9d7a1ac` | **Still required** for completeness and the missing-record fallback. **Requires adaptation** in pipeline and Path B. | The existing self-check still drives assisted mode via `check.status == "verified"`. It lacks the explicit typed, nonempty invoice/PO/GR gate, and `_record_concept()` still calls `model_dump()` on the record. Retain the OCR aggregation, warnings, cache fingerprints and OCR-aware text conversion when integrating. |
+| `c19d8909e0e4d3ef2f17c99fcda95ea29f9169ca` | **Still required.** Review alongside OCR page extraction. | OCR records outcomes per physical page. Parsed line items and surcharges still share the page-1 document reference in `extract_document()`. Preserve the OCR path and carry each parsed item or charge's physical page through to `SourceRef`. The original structured-table fix does not establish row extraction from OCR-only text. |
+| `81c51df64cd10e04f84a58f0d36ba4d166831afd` | **Partly implemented equivalently** at document level. Row and surcharge references **still required**. **Requires adaptation** for renderer metadata and tests. | Main already provides document page metadata, file hints and page-labeled OCR text. Keep its page coverage and `ocr_pages`; replacing them with a narrower list would lose context. Add row and surcharge citations to the structured rendering and integrate coverage into the existing `tests/test_path_b.py`. Research-mode submission still uses a shared source reference, so verify final finding citations separately. |
+
+Proposed separate sequence after approval: adapt completeness and missing-record fallback first, carry physical extraction pages second, then adapt Path B presentation and combine tests. Validate incomplete assisted inputs, multi-page lines and charges, OCR evidence and cache behavior, and final finding references on that branch. Keep these changes outside the post-approval integration unless the team explicitly changes scope.
+
+Only the progress log was edited. No integration or tests ran. Pending gates are approval of the integration strategy and baseline, validation of the combined snapshot, and PR readiness approval.
+
+## 2026-12-07 — A38 Stream A integration and validation
+
+Created a separate worktree for `feature/sara/post-approval-integration` after confirming the unchanged remote baseline and candidate. Local merge `a72f842cf2251ac845735364b7958e474ff9694a` has first parent `92341f2c31bbc9ee8fb9c36cd3e95a9781b6ccb1` and second parent `f6b5eb001d2d8843bd88899b126d3d8e5892573a`. Git combined `audit/store.py` without conflicts. Both OCR audit fields are present alongside the existing workflow migrations, atomic decision transactions and guards. Calculation, extraction, retrieval and benchmark runner match merged main. The preserved extraction branch and original checkout were left intact. The pre-existing `packed-refs.lock` still has its original content and timestamp.
+
+One full regression on the merge plus the unstaged focused synthetic test passed **257 tests in 165.09 s**, with one existing Starlette warning. It covered EV01–EV12, the calculator-to-report and OCR audit persistence test, and benchmark API/write and schema isolation. Frontend lint, TypeScript, fresh locked static build and all six durable Chrome checkpoints passed. No application fixes were needed. The [evaluation record](agent_on_duty_evaluation.md#a38-stream-a--integrated-validation-2026-12-07) records commands, environment and evidence separately from the individual candidate results. The [handover](agent_on_duty_handover.md) includes the updated draft PR description.
+
+The focused test and three shared documentation updates remain unstaged in the integration worktree. No external email, live comparative benchmark, push or PR creation occurred. A38 remains IN_PROGRESS pending final PR readiness approval. Operational treatment of finished runs with OCR warnings remains a policy question, and the separate integrated benchmark is still unrun.
