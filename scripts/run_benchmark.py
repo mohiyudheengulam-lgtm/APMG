@@ -57,7 +57,7 @@ def manifest(args) -> dict:
                      "pymupdf": pymupdf.VersionBind, "faiss": faiss.__version__, "pydantic": pydantic.__version__},
         "source_control": {
             "commit": _sh("git", "rev-parse", "HEAD"),
-            "dirty": bool(_sh("git", "status", "--porcelain")),
+            "dirty": bool(_sh("git", "status", "--porcelain", "--untracked-files=no")),
         },
         "ollama_num_parallel": ollama_num_parallel(),
         "ollama_flash_attention": ollama_env("OLLAMA_FLASH_ATTENTION"),
