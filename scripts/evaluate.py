@@ -14,7 +14,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from agent_on_duty import contracts, pipeline
-from agent_on_duty.audit.store import decisions_without_signoff
+from agent_on_duty.audit import store
 from agent_on_duty.extraction.extract import merge_ocr_reports, ocr_sensitivity_pairs
 
 FLAGS = ["FLAGGED_PRICE_MISMATCH", "FLAGGED_QUANTITY_MISMATCH", "FLAGGED_LINE_TOTAL_MISMATCH",
@@ -180,7 +180,8 @@ def pct(c, t):
 
 
 def evaluate(tag: str, data: Path, index: Path, mode: str = "research") -> dict:
-    out = Path("results") / tag
+    out = store.benchmark_directory(Path("results"), tag)
+    without_signoff = store.decisions_without_signoff(out / "aod.sqlite", kind=store.BENCHMARK)
     runs = [json.loads(f.read_text()) for f in sorted((out / "audit").glob("*.json"))]
     runs = [r for r in runs if r.get("mode", "research") == mode]  # never mix research and assisted runs
     manifest_path = out / "manifest.json"
@@ -363,7 +364,7 @@ def evaluate(tag: str, data: Path, index: Path, mode: str = "research") -> dict:
             "causes": dict(causes),
         }
 
-    summary["_governance"] = {"decisions_without_signoff": decisions_without_signoff(out / "aod.sqlite")}
+    summary["_governance"] = {"decisions_without_signoff": without_signoff}
     summary["_routing"] = routing(summary)
     summary["_ocr"] = ocr_summary
 
@@ -479,5 +480,8 @@ if __name__ == "__main__":
     ap.add_argument("--assisted", action="store_true",
                     help="score assisted-mode runs (documents pre-submitted from extraction) instead of research runs")
     args = ap.parse_args()
-    evaluate(args.tag, args.data, args.index, "assisted" if args.assisted else "research")
-    print((Path("results") / args.tag / "summary.md").read_text())
+    try:
+        evaluate(args.tag, args.data, args.index, "assisted" if args.assisted else "research")
+    except store.DatabaseIdentityError as exc:
+        ap.error(str(exc))
+    print((store.benchmark_directory(Path("results"), args.tag) / "summary.md").read_text())

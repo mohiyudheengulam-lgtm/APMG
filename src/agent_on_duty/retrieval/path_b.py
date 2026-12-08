@@ -61,8 +61,10 @@ def _remove_generated_concepts(out_dir: Path) -> None:
         concept.unlink()
 
 
-def _record_concept(doc: ExtractedDocument, links: list[tuple[str, str]]) -> str:
+def _record_concept(doc: ExtractedDocument, links: list[tuple[str, str]], *, source_pages=False) -> str:
     rec = doc.record
+    if rec is None:
+        return _text_concept(doc, doc.filename)
     priced = doc.doc_type in (DocType.INVOICE, DocType.PURCHASE_ORDER)
     pages = [p.page for p in doc.pages] or [1]
     meta = {"type": doc.doc_type.value, "title": f"{TITLES[doc.doc_type]} {doc.filename.removesuffix('.pdf')}",
@@ -80,6 +82,12 @@ def _record_concept(doc: ExtractedDocument, links: list[tuple[str, str]]) -> str
         body += [f"| {ln.item_no} | {ln.quantity} |" for ln in rec.lines]
     if getattr(rec, "surcharges", None):
         body += ["", "## Additional Charges", ""] + [f"- {s.label}: {s.amount}" for s in rec.surcharges]
+    if source_pages:
+        body += ["", "## Structured source pages", ""]
+        body += [f"- Item {line.item_no}: page {line.source.page}" for line in rec.lines
+                 if line.source.document == doc.filename]
+        body += [f"- Charge {charge.label}: page {charge.source.page}" for charge in getattr(rec, "surcharges", ())
+                 if charge.source.document == doc.filename]
     ocr_pages = [p for p in doc.pages if p.ocr and p.text.strip()]
     if ocr_pages:
         body += ["", "## OCR Evidence", ""]
@@ -184,7 +192,7 @@ def convert_contract(doc: ExtractedDocument, out_dir: Path) -> dict:
 
 
 def convert(package_dir: Path, out_dir: Path, pkg=None, t_extract: float | None = None,
-            mounts: dict[str, Path] | None = None) -> dict:
+            mounts: dict[str, Path] | None = None, *, source_pages=False) -> dict:
     """Write the package's OKF bundle. `mounts` = library contract folders ("msa", "guideline.md") linked in.
     Returns preparation stats (criterion 4)."""
     t0 = time.perf_counter()
@@ -213,7 +221,7 @@ def convert(package_dir: Path, out_dir: Path, pkg=None, t_extract: float | None 
             links += [(label, target) for label, target in
                       (("MSA pricing clause", pricing), ("MSA price list annex", price_list),
                        ("MSA surcharge clause", surcharges)) if target]
-        files[present[d.doc_type]] = _record_concept(d, links)
+        files[present[d.doc_type]] = _record_concept(d, links, source_pages=source_pages)
 
     missing = [t.value for t in TITLES if t not in present]
     index = [f"# Procurement package {pkg.package_id}", "", "## Documents", ""]

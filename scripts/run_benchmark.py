@@ -22,6 +22,7 @@ import ollama
 
 from agent_on_duty import contracts, pipeline
 from agent_on_duty.agent.react import BENCHMARK_MODEL, MAX_STEPS, MODEL, RUN_OPTIONS, THINK
+from agent_on_duty.audit import store
 from agent_on_duty.audit.store import RecommendationWriter
 from agent_on_duty.extraction.extract import merge_ocr_reports, ocr_sensitivity_pairs
 from agent_on_duty.retrieval.path_a import EMBED_MODEL
@@ -246,6 +247,14 @@ def main():
                     help="run even if OLLAMA_NUM_PARALLEL is not 1 (recorded in the manifest)")
     args = ap.parse_args()
 
+    try:
+        out = store.benchmark_directory(Path("results"), args.tag)
+    except store.DatabaseIdentityError as exc:
+        ap.error(str(exc))
+    db = out / "aod.sqlite"
+    previous_manifest_path = out / "manifest.json"
+    if db.is_file() and not previous_manifest_path.is_file() and store.list_verifications(db, kind=store.BENCHMARK):
+        ap.error("Existing benchmark records require their original run manifest. Use an unused --tag.")
     if args.runs < 1:
         ap.error("--runs must be at least 1")
     if not args.paths or any(path not in {"A", "B"} for path in args.paths):
@@ -262,8 +271,6 @@ def main():
     except ValueError as exc:
         ap.error(str(exc))
     args.packages = [p.name for p in pkgs]
-    out = Path("results") / args.tag
-    out.mkdir(parents=True, exist_ok=True)
     run_manifest = manifest(args) | {
         "benchmark_status": "preparing",
         "ocr_evidence_loss_threshold_percent": OCR_EVIDENCE_LOSS_THRESHOLD_PERCENT,
@@ -274,7 +281,6 @@ def main():
         run_manifest["source_control"]["dirty"],
     )
     run_manifest["benchmark_eligibility_issues"] = readiness_issues
-    previous_manifest_path = out / "manifest.json"
     if previous_manifest_path.exists():
         mismatches = manifest_mismatches(json.loads(previous_manifest_path.read_text()), run_manifest)
         if mismatches:
@@ -296,8 +302,12 @@ def main():
             f"Tag {args.tag!r} contains inconsistent audit records "
             f"({'; '.join(audit_issues)}); use a new --tag."
         )
+    try:
+        store.initialize_database(db, store.BENCHMARK)
+    except store.DatabaseIdentityError as exc:
+        ap.error(str(exc))
     (out / "manifest.json").write_text(json.dumps(run_manifest, indent=1))
-    writer = RecommendationWriter(out / "aod.sqlite", out / "audit")
+    writer = RecommendationWriter(db, out / "audit", kind=store.BENCHMARK)
 
     for pdir in pkgs:  # preparation (criterion 4) — timed, not part of verification latency
         for path in args.paths:

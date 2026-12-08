@@ -13,12 +13,14 @@ import { DecisionForm } from "@/components/decision";
 export default function ApprovalsPage() {
   const { source } = useSource();
   const { data: rows, error, loading, reload } = useApi<VerificationRow[]>(`/api/verifications?source=${encodeURIComponent(source)}`, 10000);
+  const [feedback, setFeedback] = useState<Record<string, string>>({});
   const [only, setOnly] = useState<"flagged" | "all">("flagged");
 
   if (loading && !rows) return <Spinner label="Loading…" />;
   const all = rows ?? [];
   const pending = all
-    .filter((r) => r.review_state === "PENDING_REVIEW" && (only === "all" || r.flags.length || r.recommendation == null))
+    .filter((r) => r.review_state === "PENDING_REVIEW" && (only === "all" || r.run_status !== "finished" ||
+      r.flags.length || r.recommendation == null || r.evidence_status === "UNCERTAIN" || r.evidence_status === "UNRELIABLE"))
     .sort((a, b) => b.impact_eur - a.impact_eur);
   const reviewed = all.filter((r) => r.review_state === "REVIEWED");
 
@@ -26,7 +28,7 @@ export default function ApprovalsPage() {
     <>
       <PageHeader
         title="Manager approvals"
-        sub="Human-in-the-loop gate: the agent recommends; only a recorded manager decision is final."
+        sub="Review invoice evidence and stored outcomes. Managers can record financial decisions."
         right={
           <div className="inline-flex gap-1 rounded-full bg-surface-2 p-1 text-xs font-semibold">
             {(["flagged", "all"] as const).map((v) => (
@@ -46,11 +48,14 @@ export default function ApprovalsPage() {
       </div>
 
       <div className="flex flex-col gap-3">
-        {pending.length ? pending.map((r) => <PendingCard key={r.id} row={r} source={source} onDone={reload} />) : <Empty>Nothing waiting for review.</Empty>}
+        {Object.entries(feedback).map(([id, message]) => message && !pending.some((row) => row.id === id) &&
+          <p key={id} role="status">{message} <Link className="underline" href={`/verifications/view?id=${id}`}>View verification</Link></p>)}
+        {pending.length ? pending.map((r) => <PendingCard key={r.id} row={r} source={source} onDone={reload}
+          onFeedback={(message) => setFeedback((previous) => ({ ...previous, [r.id]: message }))} />) : <Empty>Nothing waiting for review.</Empty>}
       </div>
 
       {reviewed.length > 0 && (
-        <Card title="Decision log" className="mt-4">
+        <Card title="Decisions and action outcomes" className="mt-4">
           <table className="num w-full text-[13px]">
             <thead>
               <tr className="border-b border-line text-left text-xs text-ink-2">
@@ -66,7 +71,7 @@ export default function ApprovalsPage() {
                 <tr key={r.id} className="border-b border-line last:border-0">
                   <td className="py-1.5 pr-3 font-semibold">
                     <Link href={`/verifications/view?id=${r.id}`} className="hover:underline">
-                      {r.package_id}
+                      {r.package_id} · View outcome
                     </Link>
                   </td>
                   <td className="py-1.5 pr-3">
@@ -91,7 +96,9 @@ export default function ApprovalsPage() {
   );
 }
 
-function PendingCard({ row, source, onDone }: { row: VerificationRow; source: string; onDone: () => void }) {
+function PendingCard({ row, source, onDone, onFeedback }: {
+  row: VerificationRow; source: string; onDone: () => void; onFeedback: (message: string) => void;
+}) {
   const router = useRouter();
   const { data } = useApi<{ audit: Audit }>(`/api/verifications/${row.id}?source=${encodeURIComponent(source)}`);
   return (
@@ -120,7 +127,7 @@ function PendingCard({ row, source, onDone }: { row: VerificationRow; source: st
         <Spinner />
       )}
       <div className="mt-3">
-        <DecisionForm id={row.id} source={source} onDone={onDone} />
+        <DecisionForm id={row.id} source={source} onFeedback={onFeedback} onDone={() => { onDone(); router.push(`/verifications/view?id=${row.id}`); }} />
       </div>
     </Card>
   );

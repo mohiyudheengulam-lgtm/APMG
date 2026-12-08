@@ -11,32 +11,40 @@ import json
 import queue
 import re
 import shutil
+import sqlite3
 import threading
 import uuid
+from contextlib import closing, contextmanager
 from dataclasses import asdict
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
+from typing import Annotated, Literal
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, Response
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
 import tempfile
 
 from agent_on_duty import contracts, pipeline
 from agent_on_duty.extraction.check import check_package
 from agent_on_duty.extraction.extract import extract_package
-from agent_on_duty.audit.store import RecommendationWriter, approve, list_verifications
+from agent_on_duty.audit import actions, communication, reports, revisions, store, workflow as workflow_state
+from agent_on_duty.audit.store import RecommendationWriter, list_verifications
 from agent_on_duty.schemas import Decision
 
 from agent_on_duty.paths import INDEX, PACKAGES, RESULTS, UPLOADS, WEB_BUILD
 
 APP_DIR = RESULTS / "app"
-WRITER = RecommendationWriter(APP_DIR / "aod.sqlite", APP_DIR / "audit")
 SAFE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
 
 app = FastAPI(title="Agent On Duty API")
+
+
+@app.exception_handler(store.DatabaseIdentityError)
+def database_identity_error(_request, exc):
+    return JSONResponse(status_code=409, content={"detail": str(exc)})
 
 
 # ------------------------------------------------------------------ helpers
@@ -48,10 +56,18 @@ def _safe(name: str) -> str:
 
 
 def _source_dir(source: str) -> Path:
-    d = APP_DIR if source == "app" else RESULTS / _safe(source)
-    if source != "app" and not (d / "aod.sqlite").exists():
+    if source == "app":
+        if (APP_DIR / "manifest.json").exists():
+            raise store.DatabaseIdentityError("The workstation location contains a benchmark manifest.")
+        return APP_DIR
+    d = store.benchmark_directory(RESULTS, _safe(source))
+    if not (d / "aod.sqlite").is_file():
         raise HTTPException(404, f"unknown source {source}")
     return d
+
+
+def _source_kind(source: str) -> store.DatabaseKind:
+    return store.WORKSTATION if source == "app" else store.BENCHMARK
 
 
 def _package_dir(pkg: str) -> Path:
@@ -61,10 +77,15 @@ def _package_dir(pkg: str) -> Path:
     raise HTTPException(404, f"unknown package {pkg}")
 
 
-def _audit(path: str) -> dict:
+def _audit(path: str, verification_id: str | None = None) -> dict:
     try:
-        return json.loads(Path(path).read_text())
-    except (OSError, json.JSONDecodeError):
+        record = json.loads(Path(path).read_bytes())
+        if not isinstance(record, dict):
+            return {}
+        if verification_id is not None and record.get("verification_id", verification_id) != verification_id:
+            return {}
+        return record
+    except (OSError, UnicodeError, json.JSONDecodeError):
         return {}
 
 
@@ -73,12 +94,13 @@ def _rows(source: str) -> list[dict]:
     if not db.exists():
         return []
     out = []
-    for r in list_verifications(db):
-        a = _audit(r["audit_path"])
+    for r in list_verifications(db, kind=_source_kind(source)):
+        a = _audit(r["audit_path"], r["id"])
         findings = a.get("findings") or []
         out.append({
             "id": r["id"], "package_id": r["package_id"], "path": r["path"], "created_at": r["created_at"],
             "run_status": r["run_status"], "recommendation": r["recommendation"],
+            "evidence_status": store.read_verdict(r.get("evidence_verdict")).status if source == "app" else None,
             "flags": [] if not r["recommendation"] or r["recommendation"] == "NO_DISCREPANCY" else r["recommendation"].split(","),
             "review_state": r["review_state"], "decision": r["decision"], "reviewer": r["reviewer"],
             "decided_at": r["decided_at"], "override_reason": r["override_reason"],
@@ -94,9 +116,8 @@ def _rows(source: str) -> list[dict]:
 @app.get("/api/sources")
 def sources():
     out = [{"id": "app", "label": "This workstation"}]
-    if RESULTS.exists():
-        out += [{"id": d.name, "label": f"Benchmark · {d.name}"} for d in sorted(RESULTS.iterdir())
-                if d.name != "app" and (d / "aod.sqlite").exists()]
+    out += [{"id": d.name, "label": f"Benchmark · {d.name}"} for d in store.benchmark_directories(RESULTS)
+            if (d / "aod.sqlite").is_file()]
     return out
 
 
@@ -137,33 +158,390 @@ def overview(source: str = "app"):
 
 @app.get("/api/verifications/{vid}")
 def verification(vid: str, source: str = "app"):
-    row = next((r for r in list_verifications(_source_dir(source) / "aod.sqlite") if r["id"] == _safe(vid)), None)
+    db = _source_dir(source) / "aod.sqlite"
+    if not db.is_file():
+        raise HTTPException(404)
+    row = next((r for r in list_verifications(db, kind=_source_kind(source)) if r["id"] == _safe(vid)), None)
     if row is None:
         raise HTTPException(404)
-    audit = _audit(row["audit_path"])
-    gt_file = _package_dir(row["package_id"]) / "ground_truth.json" if row["package_id"] else None
+    audit = _audit(row["audit_path"], vid)
+    gt_file = None
+    if row["package_id"]:
+        try:
+            gt_file = _package_dir(row["package_id"]) / "ground_truth.json"
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+            # The stored verification still exists when its original package is unavailable.
     expected = json.loads(gt_file.read_text())["expected_recommendation"] if gt_file and gt_file.exists() else None
-    return {"row": dict(row), "audit": audit, "expected": expected}
+    public_row = {k: v for k, v in row.items() if k not in ("audit_path", "recommendation_json")}
+    return {"row": public_row, "audit": audit, "expected": expected}
 
 
-class DecisionIn(BaseModel):
+class WorkflowActor(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    reviewer: str = Field(min_length=1)
+    role: Literal["manager", "procurement"]
+
+
+class ConfirmedPaymentIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    supplier: str = Field(min_length=1)
+    invoice_number: str = Field(min_length=1)
+    amount: str = Field(pattern=r"^[0-9]+(?:\.[0-9]+)?$")
+    currency: str = Field(pattern=r"^[A-Z]{3}$")
+    evidence: str = Field(min_length=1)
+    confirmed: Literal[True]
+
+    def for_actor(self, vid: str, actor: WorkflowActor) -> actions.PaymentConfirmation:
+        try:
+            return actions.PaymentConfirmation(
+                **self.model_dump(exclude={"amount", "confirmed"}), amount=Decimal(self.amount),
+                verification_id=vid, actor=actor.reviewer, role=actor.role,
+            )
+        except ValidationError:
+            raise HTTPException(422, "A positive confirmed payable amount and complete evidence are required.") from None
+
+
+class DecisionIn(WorkflowActor):
     decision: Decision
-    reviewer: str
     override_reason: str | None = None
+    payment: ConfirmedPaymentIn | None = None
+
+
+class ConfirmationIn(WorkflowActor):
+    payment: ConfirmedPaymentIn
+
+
+class ReportApprovalIn(WorkflowActor):
+    report_id: str = Field(pattern=r"^DR-[0-9a-f]{32}$")
+    version: int = Field(strict=True, gt=0)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+    def report_target(self) -> tuple[str, int, str]:
+        return self.report_id, self.version, self.sha256
+
+
+class RevisionRequestIn(ReportApprovalIn):
+    reason: str = Field(min_length=1, max_length=2000)
+
+
+class RevisionProposalIn(ReportApprovalIn):
+    proposal_id: int | None = Field(default=None, strict=True, gt=0)
+    edits: revisions.RevisionEdits
+
+
+class RevisionPublishIn(ReportApprovalIn):
+    proposal_id: int = Field(strict=True, gt=0)
+
+
+class ReportRecipientIn(ReportApprovalIn):
+    recipient: str = Field(min_length=1, max_length=254)
+
+
+class ConfirmRecipientIn(ReportRecipientIn):
+    confirmed: StrictBool
+
+
+class ExportedDraftIn(ReportRecipientIn):
+    export_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class ConfirmDispatchIn(ExportedDraftIn):
+    confirmed: StrictBool
+    dispatch_reference: str | None = Field(default=None, max_length=240)
+
+
+def _workflow_db(vid: str | None, source: str, actor: WorkflowActor | None = None) -> Path:
+    if vid is not None:
+        _safe(vid)
+    db = APP_DIR / "aod.sqlite"
+    if source != "app":
+        raise HTTPException(403, "Financial workflow operations require a workstation verification.")
+    if actor is not None and actor.role != "manager":
+        raise HTTPException(403, "A simulated manager is required for this operation.")
+    if not db.is_file():
+        raise HTTPException(404, "Verification not found.")
+    if not store.is_workstation_db(db):
+        try:
+            store.initialize_database(db, store.WORKSTATION)
+        except store.DatabaseIdentityError:
+            raise HTTPException(403, "Financial workflow operations require an identified workstation database.") from None
+        except sqlite3.Error:
+            raise HTTPException(503, "Database operation interrupted. Refresh the stored state.") from None
+    return db
+
+
+@contextmanager
+def _workflow_errors():
+    try:
+        yield
+    except KeyError:
+        raise HTTPException(404, "Verification or linked action not found.") from None
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        raise HTTPException(503, "Audit file error. Refresh the stored decision before continuing.") from None
+    except sqlite3.Error:
+        raise HTTPException(503, "Database operation interrupted. Refresh the stored state.") from None
+    except ValidationError:
+        raise HTTPException(409, "Stored workflow data requires review.") from None
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+
+
+def _safe_action_error(error):
+    if error and error not in actions.PUBLIC_ACTION_ERRORS:
+        return "The action could not be recorded. Review the local audit before retrying."
+    return error
+
+
+def _stored_workflow(db: Path, vid: str, *, detail=False):
+    with closing(store.connect(db)) as con, con:
+        con.execute("BEGIN")
+        row = con.execute(
+            """SELECT v.id, v.package_id, v.workflow_status, v.run_status, v.recommendation, v.review_state,
+                      v.recommendation_json, v.evidence_verdict, d.decision, d.reviewer, d.timestamp AS decided_at,
+                      d.override_reason, s.role,
+                      EXISTS(SELECT 1 FROM payment_confirmations WHERE verification_id = v.id) AS confirmed
+               FROM verifications v LEFT JOIN decisions d ON d.verification_id = v.id
+               LEFT JOIN workflow_signoffs s ON s.verification_id = v.id WHERE v.id = ?""", (vid,),
+        ).fetchone()
+        if row is None:
+            raise KeyError(vid)
+        ledger = {r["action_id"]: dict(r) for r in con.execute(
+            "SELECT action_id, outcome, amount, currency FROM payment_ledger WHERE verification_id = ?", (vid,),
+        )}
+        outcomes = []
+        verdict = store.read_verdict(row["evidence_verdict"])
+        can_approve = (workflow_state.can_approve(row["run_status"], row["recommendation"])
+                       and verdict.status == "RELIABLE")
+        decision_eligible = row["workflow_status"] == workflow_state.PENDING and not row["decision"]
+        for action in store.list_actions(con, vid):
+            error = _safe_action_error(action["error"])
+            if action["action_type"] == reports.ACTION_TYPE and action["status"] == "DONE":
+                try:
+                    reports.require_valid_draft(con, db, action)
+                except reports.ReportError as exc:
+                    error = str(exc)
+            retryable = (row["role"] == "manager" and action["status"] in ("PENDING", "FAILED")
+                         and action["action_type"] in actions.SUPPORTED_ACTIONS
+                         and (can_approve or action["action_type"] in ("BLOCK_PAYMENT", "HOLD_PAYMENT")))
+            outcomes.append({"id": action["id"], "type": action["action_type"], "status": action["status"],
+                             "attempt_count": action["attempt_count"], "error": error, "retryable": retryable,
+                             "ledger": ledger.get(action["id"])})
+        audit_sync_pending = con.execute(
+            "SELECT 1 FROM decision_audit_sync_pending WHERE verification_id = ?", (vid,),
+        ).fetchone()
+        result = {"audit_sync_warning": store.AUDIT_SYNC_WARNING if audit_sync_pending else None,
+                "decision": row["decision"], "reviewer": row["reviewer"], "reason": row["override_reason"],
+                "evidence_verdict": verdict.model_dump(),
+                "decision_eligible": decision_eligible,
+                "approval_eligible": decision_eligible and can_approve,
+                "incomplete_run": row["run_status"] in ("error", "step_limit"),
+                "rejection_creates_report": decision_eligible and store.can_draft_rejection(row),
+                "flagged": bool(row["recommendation"] and row["recommendation"] != "NO_DISCREPANCY"),
+                "needs_confirmation": not row["confirmed"] and any(
+                    a["retryable"] and a["type"] == "AUTHORIZE_PAYMENT" for a in outcomes),
+                "actions": outcomes}
+
+        if detail:
+            result.update(id=row["id"], package_id=row["package_id"], status=row["workflow_status"],
+                          decision_role=row["role"], decided_at=row["decided_at"], report=None)
+            current = con.execute(
+                "SELECT * FROM current_report_versions WHERE verification_id = ?", (vid,),
+            ).fetchone()
+            if current is not None:
+                result["report"] = reports._review_record(con, current) | communication._state(con, current)
+        return result
+
+
+@app.get("/api/workflows")
+def workflows(source: str = "app", status: str | None = None):
+    db = APP_DIR / "aod.sqlite"
+    if source == "app" and not db.exists() and not (db.parent / "manifest.json").exists():
+        return []
+    db = _workflow_db(None, source)
+    if status is not None and status not in (*workflow_state.STATUSES, "unset"):
+        raise HTTPException(422, "Unknown workflow status.")
+    with _workflow_errors(), closing(store.connect(db)) as con:
+        return [dict(row) for row in con.execute(
+            """SELECT v.id, v.package_id, v.created_at, v.workflow_status AS status, d.decision,
+                      EXISTS (SELECT 1 FROM actions a WHERE a.verification_id = v.id AND a.status = 'FAILED')
+                          AS has_failure
+               FROM verifications v LEFT JOIN decisions d ON d.verification_id = v.id
+               WHERE ? IS NULL OR v.workflow_status IS ?
+               ORDER BY v.created_at DESC, v.id""", (status, None if status == "unset" else status),
+        )]
+
+
+@app.get("/api/workflows/{vid}")
+def workflow_detail(vid: str, source: str = "app"):
+    db = _workflow_db(vid, source)
+    with _workflow_errors():
+        return _stored_workflow(db, vid, detail=True)
+
+
+@app.get("/api/workflows/{vid}/history")
+def workflow_history(vid: str, source: str = "app"):
+    db = _workflow_db(vid, source)
+    with _workflow_errors(), closing(store.connect(db)) as con, con:
+        con.execute("BEGIN")
+        if con.execute("SELECT 1 FROM verifications WHERE id = ?", (vid,)).fetchone() is None:
+            raise KeyError(vid)
+        return [dict(row) | {"error": _safe_action_error(row["error"])} for row in con.execute(
+            """SELECT action_id, attempt, event_type, actor, role, created_at, outcome, error,
+                      previous_status, new_status, reason, operation_ref
+               FROM workflow_events WHERE verification_id = ? ORDER BY rowid""", (vid,),
+        )]
+
+
+@app.get("/api/verifications/{vid}/actions")
+def workflow(vid: str, source: str = "app"):
+    db = _workflow_db(vid, source)
+    with _workflow_errors():
+        return _stored_workflow(db, vid)
 
 
 @app.post("/api/verifications/{vid}/decision")
 def decide(vid: str, body: DecisionIn, source: str = "app"):
-    if not body.reviewer.strip():
-        raise HTTPException(400, "reviewer is required")
-    try:
-        md = approve(_source_dir(source) / "aod.sqlite", _safe(vid), body.decision, body.reviewer.strip(),
-                     (body.override_reason or "").strip() or None)
-    except KeyError:
-        raise HTTPException(404)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    return json.loads(md.model_dump_json())
+    db = _workflow_db(vid, source, body)
+    with _workflow_errors():
+        actions.decide_and_run(db, vid, body.decision, body.reviewer, role=body.role, reason=body.override_reason,
+                               confirmation=body.payment.for_actor(vid, body) if body.payment else None)
+        return _stored_workflow(db, vid)
+
+
+@app.post("/api/verifications/{vid}/payment-confirmation")
+def confirm_payment(vid: str, body: ConfirmationIn, source: str = "app"):
+    db = _workflow_db(vid, source, body)
+    with _workflow_errors():
+        actions.confirm_missing_payment(db, body.payment.for_actor(vid, body))
+        return _stored_workflow(db, vid)
+
+
+@app.post("/api/verifications/{vid}/actions/{action_id}/retry")
+def retry(vid: str, action_id: str, body: WorkflowActor, source: str = "app"):
+    db = _workflow_db(vid, source, body)
+    with _workflow_errors():
+        actions.retry_action(db, vid, _safe(action_id), reviewer=body.reviewer, role=body.role)
+        return _stored_workflow(db, vid)
+
+
+@app.get("/api/verifications/{vid}/report")
+def current_report(vid: str, source: str = "app"):
+    db = _workflow_db(vid, source)
+    with _workflow_errors():
+        return reports.current_report(db, vid)
+
+
+@app.post("/api/verifications/{vid}/report/approval")
+def approve_report(vid: str, body: ReportApprovalIn, source: str = "app"):
+    db = _workflow_db(vid, source, body)
+    with _workflow_errors():
+        return reports.approve_report(db, vid, body.report_id, body.version, body.sha256,
+                                      reviewer=body.reviewer, role=body.role)
+
+
+@app.get("/api/verifications/{vid}/report/preview", response_class=Response,
+         responses={200: {"content": {"application/pdf": {}}}})
+def preview_report(
+    vid: str,
+    report_id: Annotated[str, Query(pattern=r"^DR-[0-9a-f]{32}$")],
+    version: Annotated[int, Query(gt=0)],
+    sha256: Annotated[str, Query(pattern=r"^[0-9a-f]{64}$")],
+    source: str = "app",
+):
+    db = _workflow_db(vid, source)
+    with _workflow_errors():
+        pdf = reports.preview_report(db, vid, report_id, version, sha256)
+        return Response(pdf, media_type="application/pdf", headers={
+            "Cache-Control": "no-store",
+            "Content-Disposition": f'inline; filename="{report_id}-v{version}.pdf"',
+            "X-Content-Type-Options": "nosniff",
+            "X-Frame-Options": "SAMEORIGIN",
+        })
+
+
+@app.get("/api/verifications/{vid}/report/revision")
+def report_revision(vid: str, source: str = "app"):
+    db = _workflow_db(vid, source)
+    with _workflow_errors():
+        return revisions.revision_state(db, vid)
+
+
+@app.post("/api/verifications/{vid}/report/revision/request")
+def request_report_revision(vid: str, body: RevisionRequestIn, source: str = "app"):
+    db = _workflow_db(vid, source, body)
+    with _workflow_errors():
+        return revisions.request_revision(db, vid, body.report_target(), reviewer=body.reviewer,
+                                          role=body.role, reason=body.reason)
+
+
+@app.post("/api/verifications/{vid}/report/revision/proposal")
+def prepare_report_revision(vid: str, body: RevisionProposalIn, source: str = "app"):
+    db = _workflow_db(vid, source)
+    with _workflow_errors():
+        return revisions.prepare_revision(db, vid, body.report_target(), reviewer=body.reviewer, role=body.role,
+                                          proposal_id=body.proposal_id, edits=body.edits)
+
+
+@app.post("/api/verifications/{vid}/report/revision/publish")
+def publish_report_revision(vid: str, body: RevisionPublishIn, source: str = "app"):
+    db = _workflow_db(vid, source, body)
+    with _workflow_errors():
+        return revisions.publish_revision(db, vid, body.report_target(), reviewer=body.reviewer, role=body.role,
+                                          proposal_id=body.proposal_id)
+
+
+@app.get("/api/verifications/{vid}/report/communication")
+def report_communication(vid: str, source: str = "app"):
+    db = _workflow_db(vid, source)
+    with _workflow_errors():
+        return communication.communication_state(db, vid)
+
+
+@app.post("/api/verifications/{vid}/report/communication/recipient")
+def confirm_report_recipient(vid: str, body: ConfirmRecipientIn, source: str = "app"):
+    db = _workflow_db(vid, source)
+    with _workflow_errors():
+        return communication.confirm_recipient(db, vid, body.report_target(), reviewer=body.reviewer,
+                                               role=body.role, recipient=body.recipient, confirmed=body.confirmed)
+
+
+@app.post("/api/verifications/{vid}/report/communication/export")
+def export_report_email(vid: str, body: ReportRecipientIn, source: str = "app"):
+    db = _workflow_db(vid, source)
+    with _workflow_errors():
+        return communication.export_email_draft(db, vid, body.report_target(), reviewer=body.reviewer,
+                                                role=body.role, recipient=body.recipient)
+
+
+@app.post("/api/verifications/{vid}/report/communication/download", response_class=Response,
+          responses={200: {"content": {"message/rfc822": {}}}})
+def download_report_email(vid: str, body: ExportedDraftIn, source: str = "app"):
+    db = _workflow_db(vid, source)
+    with _workflow_errors():
+        name, content = communication.download_email_draft(
+            db, vid, body.report_target(), reviewer=body.reviewer, role=body.role,
+            recipient=body.recipient, export_sha256=body.export_sha256,
+        )
+        return Response(content, media_type="message/rfc822", headers={
+            "Cache-Control": "no-store",
+            "Content-Disposition": f'attachment; filename="{name}"',
+            "X-Content-Type-Options": "nosniff",
+        })
+
+
+@app.post("/api/verifications/{vid}/report/communication/dispatch")
+def confirm_report_dispatch(vid: str, body: ConfirmDispatchIn, source: str = "app"):
+    db = _workflow_db(vid, source)
+    with _workflow_errors():
+        return communication.confirm_dispatch(
+            db, vid, body.report_target(), reviewer=body.reviewer, role=body.role,
+            recipient=body.recipient, export_sha256=body.export_sha256,
+            confirmed=body.confirmed, dispatch_reference=body.dispatch_reference,
+        )
 
 
 # ------------------------------------------------------------------ packages
@@ -263,14 +641,16 @@ def _worker():
             pdir = _package_dir(job["package"])
             job.update(status="running", stage="Extracting documents & building index",
                        started_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
-            pipeline.prepare(pdir, job["path"], INDEX)
+            pipeline.prepare(pdir, job["path"], pipeline.workstation_index(INDEX),
+                             source_pages=True)
             job["stage"] = "Agent verifying"
 
             def on_step(step):
                 with LOCK:
                     job["steps"].append(asdict(step))
 
-            run, vid = pipeline.verify(pdir, job["path"], INDEX, WRITER, extra={"source": "app"}, on_step=on_step,
+            writer = RecommendationWriter(APP_DIR / "aod.sqlite", APP_DIR / "audit", kind=store.WORKSTATION)
+            run, vid = pipeline.verify(pdir, job["path"], INDEX, writer, extra={"source": "app"}, on_step=on_step,
                                        assisted=job.get("assisted", False))
             job.update(status="done", stage="Saved as PENDING_REVIEW", verification_id=vid,
                        recommendation=run.recommendation.label if run.recommendation else None, run_status=run.status.value)
@@ -287,6 +667,7 @@ def _enqueue(package: str, path: str, assisted: bool) -> dict:
     if path not in ("A", "B"):
         raise HTTPException(400, "path must be A or B")
     _package_dir(package)
+    store.initialize_database(APP_DIR / "aod.sqlite", store.WORKSTATION)
     jid = uuid.uuid4().hex[:10]
     JOBS[jid] = {"id": jid, "package": package, "path": path, "assisted": assisted, "status": "queued", "stage": "Queued",
                  "steps": [], "created_at": datetime.now(timezone.utc).isoformat(timespec="microseconds")}
@@ -330,13 +711,14 @@ def job(jid: str):
 
 @app.get("/api/benchmarks")
 def benchmarks():
-    return [d.name for d in sorted(RESULTS.iterdir()) if (d / "summary.json").exists()] if RESULTS.exists() else []
+    return [d.name for d in store.benchmark_directories(RESULTS)
+            if (d / "aod.sqlite").is_file() and (d / "summary.json").is_file()]
 
 
 @app.get("/api/benchmarks/{tag}")
 def benchmark(tag: str):
-    d = RESULTS / _safe(tag)
-    if not (d / "summary.json").exists():
+    d = store.benchmark_directory(RESULTS, _safe(tag))
+    if not (d / "aod.sqlite").is_file() or not (d / "summary.json").is_file():
         raise HTTPException(404)
     runs = list(csv.DictReader((d / "runs.csv").open())) if (d / "runs.csv").exists() else []
     manifest = json.loads((d / "manifest.json").read_text()) if (d / "manifest.json").exists() else {}

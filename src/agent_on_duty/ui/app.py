@@ -18,17 +18,17 @@ import pandas as pd
 import streamlit as st
 
 from agent_on_duty import pipeline
-from agent_on_duty.audit.store import RecommendationWriter, approve, list_verifications
-from agent_on_duty.schemas import Decision
+from agent_on_duty.audit import store
+from agent_on_duty.audit.store import RecommendationWriter, list_verifications
 
 ROOT = Path(__file__).resolve().parents[3]  # noqa: E305
 DATA = ROOT / "data"
 UPLOADS = DATA / "uploads"
 INDEX = DATA / "index"
-RESULTS = ROOT / "results"
+RESULTS = store.RESULTS
 APP_DIR = RESULTS / "app"
 DB = APP_DIR / "aod.sqlite"
-WRITER = RecommendationWriter(DB, APP_DIR / "audit")
+WRITER = RecommendationWriter(DB, APP_DIR / "audit", kind=store.WORKSTATION)
 
 # chart tokens (dataviz reference palette, light)
 SERIES = {"A": "#2a78d6", "B": "#eb6834"}
@@ -163,7 +163,7 @@ def _audit(row: dict) -> dict:
 
 
 def _frame() -> pd.DataFrame:
-    rows = list_verifications(DB)
+    rows = list_verifications(DB, kind=SOURCE_KIND) if DB.is_file() else []
     if not rows:
         return pd.DataFrame()
     df = pd.DataFrame(rows)
@@ -264,8 +264,10 @@ def page_verify():
         if st.button("▶  Run verification", type="primary", width="stretch"):
             with st.status(f"Verifying {pkg} via Path {path} …", expanded=True) as status:
                 st.write("Extracting documents and building the retrieval index …")
-                build = pipeline.prepare(pkgs[pkg], path, INDEX)
+                build = pipeline.prepare(pkgs[pkg], path, pipeline.workstation_index(INDEX),
+                                         source_pages=True)
                 st.write(f"Index ready ({build['build_seconds']:.1f}s). Agent running (≤10 steps) …")
+                store.initialize_database(APP_DIR / "aod.sqlite", store.WORKSTATION)
                 _, vid = pipeline.verify(pkgs[pkg], path, INDEX, WRITER, extra={"source": "app"})
                 status.update(label=f"Saved as PENDING_REVIEW · {vid}", state="complete")
             st.session_state["selected_vid"] = vid
@@ -324,7 +326,7 @@ def render_trace(audit: dict):
 def page_evidence():
     topbar("Evidence")
     page_title("Verification evidence", "Every tool call, retrieved passage, calculation and citation of a verification.")
-    rows = list_verifications(DB)
+    rows = list_verifications(DB, kind=SOURCE_KIND) if DB.is_file() else []
     if not rows:
         st.info("No verifications yet.")
         return
@@ -362,23 +364,7 @@ def page_approvals():
             val.markdown(f'<div class="aod-kpi"><div class="lbl">Impact</div><div class="val">€{r["impact_eur"]:,.0f}</div></div>',
                          unsafe_allow_html=True)
             render_findings(audit)
-            with st.form(f"decide-{r['id']}", border=False):
-                f1, f2 = st.columns([1, 2])
-                reviewer = f1.text_input("Reviewer", key=f"rv-{r['id']}")
-                choice = f2.radio("Decision", ["Confirm recommendation", "Override", "Reject invoice"],
-                                  horizontal=True, key=f"ch-{r['id']}")
-                reason = st.text_input("Override reason (required for override)", key=f"rs-{r['id']}")
-                if st.form_submit_button("Record decision", type="primary"):
-                    decision = {"Confirm recommendation": Decision.APPROVED, "Override": Decision.OVERRIDDEN,
-                                "Reject invoice": Decision.REJECTED}[choice]
-                    if not reviewer.strip():
-                        st.error("Reviewer name is required.")
-                    else:
-                        try:
-                            approve(DB, r["id"], decision, reviewer.strip(), reason.strip() or None)
-                            st.rerun()
-                        except ValueError as e:
-                            st.error(str(e))
+            st.info("Use the web workstation for manager decisions, payment confirmation and retries.")
 
     if len(reviewed):
         with card():
@@ -390,7 +376,8 @@ def page_approvals():
 def page_benchmark():
     topbar("Benchmark")
     page_title("Benchmark · Path A vs Path B", "Controlled comparison on the generated corpus (Exposé §6). Descriptive only.")
-    tags = sorted(p.parent.name for p in RESULTS.glob("*/summary.json"))
+    tags = [d.name for d in store.benchmark_directories(RESULTS)
+            if (d / "aod.sqlite").is_file() and (d / "summary.json").is_file()]
     if not tags:
         st.info("No evaluated benchmark yet. Run `scripts/run_benchmark.py` then `scripts/evaluate.py`.")
         return
@@ -451,11 +438,12 @@ PAGES = {"Overview": page_overview, "Verify": page_verify, "Evidence": page_evid
 with st.sidebar:
     st.markdown("<div style='height:8px'></div>", unsafe_allow_html=True)
     choice = st.radio("Navigation", list(PAGES), label_visibility="collapsed")
-    sources = {"This workstation": APP_DIR} | {f"Benchmark · {d.name}": d for d in sorted(RESULTS.iterdir())
-                                               if d.name != "app" and (d / "aod.sqlite").exists()} if RESULTS.exists() \
-        else {"This workstation": APP_DIR}
+    sources = {"This workstation": APP_DIR} | {
+        f"Benchmark · {d.name}": d for d in store.benchmark_directories(RESULTS) if (d / "aod.sqlite").is_file()
+    }
     SOURCE_LABEL = st.selectbox("Data source", list(sources), help="Workstation runs or a benchmark result set")
     DB = sources[SOURCE_LABEL] / "aod.sqlite"
+    SOURCE_KIND = store.WORKSTATION if SOURCE_LABEL == "This workstation" else store.BENCHMARK
     st.markdown("<div style='margin-top:24px;font-size:12px;color:#605e5c'>APMG · Agent On Duty<br>"
                 "Fully local · HITL approval gate</div>", unsafe_allow_html=True)
 PAGES[choice]()

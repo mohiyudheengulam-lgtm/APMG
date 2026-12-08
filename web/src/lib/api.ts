@@ -25,6 +25,7 @@ export type VerificationRow = {
   path: "A" | "B";
   created_at: string;
   run_status: string;
+  evidence_status?: "RELIABLE" | "UNCERTAIN" | "UNRELIABLE" | null;
   recommendation: string | null;
   flags: string[];
   review_state: "PENDING_REVIEW" | "REVIEWED";
@@ -143,16 +144,26 @@ export type Job = {
   created_at: string;
 };
 
-export async function api<T>(url: string, init?: RequestInit): Promise<T> {
+export class ApiError extends Error {
+  constructor(public readonly status: number, message: string) {
+    super(message);
+  }
+}
+
+export async function apiResponse(url: string, init?: RequestInit): Promise<Response> {
   const res = await fetch(url, { cache: "no-store", ...init });
   if (!res.ok) {
     let detail = res.statusText;
     try {
       detail = (await res.json()).detail ?? detail;
     } catch {}
-    throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+    throw new ApiError(res.status, typeof detail === "string" ? detail : JSON.stringify(detail));
   }
-  return res.json() as Promise<T>;
+  return res;
+}
+
+export async function api<T>(url: string, init?: RequestInit): Promise<T> {
+  return (await apiResponse(url, init)).json() as Promise<T>;
 }
 
 /** Fetch + optional polling. `url` null skips. */
@@ -194,3 +205,17 @@ export function useApi<T>(url: string | null, pollMs?: number) {
     reload,
   };
 }
+
+export const workflowLabels: Record<string, string> = {
+  PENDING_MANAGER_REVIEW: "Pending manager review",
+  PAYMENT_AUTHORIZATION_PENDING: "Local authorization pending",
+  RESOLVED: "Local payment authorized",
+  REPORT_DRAFT_PENDING: "Report draft pending",
+  REPORT_AWAITING_APPROVAL: "Report awaiting approval",
+  REPORT_APPROVED_AWAITING_DISPATCH: "Report approved, awaiting dispatch",
+  AWAITING_CORRECTED_INVOICE: "Awaiting corrected invoice",
+  INTERNAL_REVIEW: "Internal review",
+  unset: "Workflow status not recorded",
+};
+
+export type WorkflowSummary = { id: string; status: string | null; has_failure: boolean };

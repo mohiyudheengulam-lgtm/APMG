@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from agent_on_duty import contracts, pipeline
-from agent_on_duty.audit.store import connect
+from agent_on_duty.audit.store import BENCHMARK, initialize_database
 from agent_on_duty.extraction.extract import (
     DocType, ExtractedDocument, OCRStatus, PageText, ocr_report, ocr_sensitivity_pairs,
 )
@@ -219,7 +219,7 @@ def test_evaluation_requires_paired_sensitivity_for_successful_ocr(packages, tmp
     package = packages[0]
     output = tmp_path / "results" / "sensitivity-required"
     (output / "audit").mkdir(parents=True)
-    connect(output / "aod.sqlite").close()
+    initialize_database(output / "aod.sqlite", BENCHMARK)
     report = ocr_report([
         ExtractedDocument(
             filename="scan.pdf", doc_type=DocType.MSA,
@@ -254,7 +254,7 @@ def test_evaluation_exports_ocr_stats_and_incomplete_warning(packages, tmp_path,
     monkeypatch.chdir(tmp_path)
     output = tmp_path / "results" / "ocr-regression"
     (output / "audit").mkdir(parents=True)
-    connect(output / "aod.sqlite").close()
+    initialize_database(output / "aod.sqlite", BENCHMARK)
     report = ocr_report([
         ExtractedDocument(
             filename="scan.pdf", doc_type=DocType.MSA,
@@ -282,7 +282,7 @@ def test_evaluation_marks_interrupted_run_incomplete(packages, tmp_path, monkeyp
     monkeypatch.chdir(tmp_path)
     output = tmp_path / "results" / "interrupted"
     (output / "audit").mkdir(parents=True)
-    connect(output / "aod.sqlite").close()
+    initialize_database(output / "aod.sqlite", BENCHMARK)
     report = ocr_report([
         ExtractedDocument(
             filename="invoice.pdf", doc_type=DocType.INVOICE,

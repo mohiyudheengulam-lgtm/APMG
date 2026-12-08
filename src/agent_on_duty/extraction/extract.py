@@ -524,7 +524,7 @@ def _lines(items: list[dict], doc_type: DocType, ref: SourceRef, priced: bool) -
     return out
 
 
-def extract_document(path: Path) -> ExtractedDocument:
+def extract_document(path: Path, *, source_pages: bool = False) -> ExtractedDocument:
     doc = pymupdf.open(path)
     pages = _page_texts(doc)
     doc_type, title = classify(doc[0], pages[0].text)
@@ -532,33 +532,36 @@ def extract_document(path: Path) -> ExtractedDocument:
     record = None
     if doc_type in QTY_ROLE:
         locale = detect_locale([w[4] for page in doc for w in _words(page)])
-        items, charges, carry = [], [], None
+        lines, surcharges, carry = [], [], None
         for page in doc:  # tables may continue over several pages
             page_items, page_charges, header = parse_table(page, locale, carry)
-            items += page_items
-            charges += page_charges
+            page_ref = SourceRef(document=path.name, page=page.number + 1) if source_pages else ref
+            lines.extend(_lines(page_items, doc_type, page_ref, doc_type in (DocType.PURCHASE_ORDER, DocType.INVOICE)))
+            if doc_type == DocType.INVOICE:
+                surcharges.extend(Surcharge(label=label, amount=amount, source=page_ref)
+                                  for label, amount in page_charges)
             carry = header or carry
         p = doc[0]
         po_no = _label_value(p, ["Your order no\\.", "Customer PO", "PO number", "Purchase order no\\.", "PURCHASE ORDER",
                                  "Your order", "Purchase Order No\\.", "Bestellnummer", "Ihre Bestellung"]) or ""
         if doc_type == DocType.PURCHASE_ORDER:
             record = PurchaseOrder(po_number=_label_value(p, ["PO number", "PO NUMBER", "Purchase Order No\\.", "Bestellnummer"]) or path.stem,
-                                   vendor="", lines=_lines(items, doc_type, ref, True), source=ref)
+                                   vendor="", lines=lines, source=ref)
         elif doc_type in (DocType.GOODS_RECEIPT, DocType.DELIVERY_NOTE):
             number = _label_value(p, ["GR document no\\.", "MATERIAL DOC\\.", "Delivery note no\\.", "Delivery note",
                                       "Lieferschein-Nr\\."]) or path.stem
-            record = GoodsReceipt(receipt_number=number, po_number=po_no, lines=_lines(items, doc_type, ref, False), source=ref)
+            record = GoodsReceipt(receipt_number=number, po_number=po_no, lines=lines, source=ref)
         else:
             vat = re.search(r"(?:VAT|MwSt\.?|USt\.?)\s*(\d{1,2})\s*%", "\n".join(pg.text for pg in pages))
             record = Invoice(invoice_number=_label_value(p, ["Invoice no\\.", "Invoice number", "Rechnungsnummer", "Rechnung Nr\\."]) or path.stem,
-                             po_number=po_no, vendor="", lines=_lines(items, doc_type, ref, True),
-                             surcharges=[Surcharge(label=lbl, amount=amt, source=ref) for lbl, amt in charges],
+                             po_number=po_no, vendor="", lines=lines,
+                             surcharges=surcharges,
                              tax_rate=Decimal(vat.group(1)) if vat else None, source=ref)
     return ExtractedDocument(filename=path.name, doc_type=doc_type, title=title, pages=pages, record=record)
 
 
-def extract_package(package_dir: Path) -> ExtractedPackage:
-    docs = [extract_document(p) for p in sorted(package_dir.glob("*.pdf"))]
+def extract_package(package_dir: Path, *, source_pages: bool = False) -> ExtractedPackage:
+    docs = [extract_document(p, source_pages=source_pages) for p in sorted(package_dir.glob("*.pdf"))]
     return ExtractedPackage(package_id=package_dir.name, documents=docs)
 
 

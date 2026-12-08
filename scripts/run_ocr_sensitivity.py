@@ -6,6 +6,7 @@ import json
 import tempfile
 from pathlib import Path
 
+from agent_on_duty.audit import store
 from agent_on_duty import pipeline
 from agent_on_duty.agent.react import AgentRun, MAX_STEPS, MODEL, RUN_OPTIONS, THINK, RunStatus
 from agent_on_duty.extraction import extract
@@ -86,7 +87,12 @@ def main():
     parser.add_argument("--paths", nargs="+", choices=("A", "B"), help="subset for diagnosis; defaults to manifest paths")
     args = parser.parse_args()
 
-    output = Path("results") / args.tag
+    try:
+        output = store.benchmark_directory(Path("results"), args.tag)
+        if not (output / "aod.sqlite").is_file():
+            raise store.DatabaseIdentityError("Identified benchmark database required.")
+    except store.DatabaseIdentityError as exc:
+        parser.error(str(exc))
     manifest_path = output / "manifest.json"
     if not manifest_path.is_file():
         parser.error(f"Missing benchmark manifest: {manifest_path}")

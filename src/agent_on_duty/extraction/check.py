@@ -18,6 +18,8 @@ from pydantic import BaseModel
 
 from agent_on_duty.extraction.extract import DocType, ExtractedDocument, ExtractedPackage, _rows_of, _words, detect_locale, parse_number
 
+from agent_on_duty.schemas import GoodsReceipt, Invoice, PurchaseOrder
+
 TOL = Decimal("0.01")
 VAT_RE = re.compile(r"\b(vat|mwst|ust|umsatzsteuer|tax)\b", re.I)
 NET_RE = re.compile(r"\b(net|netto|nettobetrag|subtotal|sub-total|zwischensumme|warenwert)\b", re.I)
@@ -39,6 +41,19 @@ class ExtractionCheck(BaseModel):
     @property
     def problems(self) -> list[Check]:
         return [c for c in self.checks if not c.ok]
+
+
+def check_completeness(pkg: ExtractedPackage) -> list[Check]:
+    """Check that the three required records are unambiguous and usable."""
+    checks = []
+    for kind, record_type in ((DocType.INVOICE, Invoice), (DocType.PURCHASE_ORDER, PurchaseOrder),
+                              (DocType.GOODS_RECEIPT, GoodsReceipt)):
+        candidates = [doc for doc in pkg.documents if doc.doc_type == kind]
+        doc = candidates[0] if len(candidates) == 1 else None
+        usable = doc is not None and isinstance(doc.record, record_type) and bool(doc.record.lines)
+        checks.append(Check(document=doc.filename if doc else "-", name=kind.value, ok=usable,
+                            detail="Usable parsed record" if usable else "Missing, ambiguous or incomplete record"))
+    return checks
 
 
 def printed_totals(path: Path) -> dict[str, Decimal]:
