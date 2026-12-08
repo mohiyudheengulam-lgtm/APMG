@@ -28,6 +28,12 @@ EDGES = {
 }
 STATUSES = sorted({status for edges in EDGES.values() for edge in edges for status in edge})
 EVENT_COLUMNS = ("previous_status", "new_status", "reason", "operation_ref")
+REVIEWABLE_RUN_STATUSES = ("finished", "error", "step_limit")
+_REVIEWABLE_SQL = ", ".join(repr(status) for status in REVIEWABLE_RUN_STATUSES)
+
+
+def can_approve(run_status, recommendation):
+    return run_status == "finished" and bool(recommendation)
 
 _REJECTION_ACTIONS = """SELECT 1 FROM actions b JOIN payment_ledger l ON l.action_id = b.id
     JOIN actions d ON d.verification_id = b.verification_id
@@ -123,9 +129,8 @@ _GUARDS = (
     END""",
     f"""CREATE TRIGGER verification_workflow_starts_pending
     BEFORE INSERT ON verifications WHEN NEW.workflow_status IS NOT NULL
-      AND (NEW.workflow_status != '{PENDING}' OR NEW.run_status != 'finished'
-           OR coalesce(NEW.recommendation, '') = '')
-    BEGIN SELECT RAISE(ABORT, 'workflow requires a successful verification pending review'); END""",
+      AND (NEW.workflow_status != '{PENDING}' OR NEW.run_status NOT IN ({_REVIEWABLE_SQL}))
+    BEGIN SELECT RAISE(ABORT, 'workflow requires a saved verification pending review'); END""",
     """CREATE UNIQUE INDEX workflow_transition_operation
        ON workflow_events (verification_id, event_type, operation_ref) WHERE new_status IS NOT NULL""",
 )
@@ -140,8 +145,16 @@ BEFORE INSERT ON workflow_events WHEN NEW.new_status IS NOT NULL AND NOT (
         WHERE d.verification_id = NEW.verification_id AND v.review_state = 'REVIEWED'
           AND d.reviewer = NEW.actor AND s.role = NEW.role AND d.timestamp = NEW.created_at
           AND NEW.operation_ref = 'decisions:' || d.verification_id
-          AND NEW.new_status = CASE d.decision WHEN 'APPROVED' THEN '{AUTHORIZATION_PENDING}'
-                  WHEN 'REJECTED' THEN '{DRAFT_PENDING}' WHEN 'OVERRIDDEN' THEN '{INTERNAL_REVIEW}' END
+          AND v.run_status IN ({_REVIEWABLE_SQL})
+          AND (v.run_status = 'finished' OR coalesce(trim(d.override_reason), '') <> '')
+          AND NEW.new_status = CASE
+              WHEN d.decision = 'APPROVED' AND v.run_status = 'finished'
+                   AND coalesce(v.recommendation, '') <> '' THEN '{AUTHORIZATION_PENDING}'
+              WHEN d.decision = 'REJECTED' AND EXISTS (
+                   SELECT 1 FROM actions a WHERE a.verification_id = v.id
+                   AND a.action_type = 'DRAFT_DISCREPANCY_REPORT'
+              ) THEN CASE WHEN v.run_status = 'finished' THEN '{DRAFT_PENDING}' END
+              WHEN d.decision IN ('REJECTED', 'OVERRIDDEN') THEN '{INTERNAL_REVIEW}' END
     ))
     OR (NEW.event_type = 'ACTION_OUTCOME' AND EXISTS (
         SELECT 1 FROM actions a WHERE a.id = NEW.action_id AND a.status = 'DONE'
@@ -227,6 +240,31 @@ def installed(con):
     return any(row["name"] == "workflow_status" for row in con.execute("PRAGMA table_info(verifications)"))
 
 
+_SEED_PENDING = f"""UPDATE verifications SET workflow_status = ?
+    WHERE workflow_status IS NULL AND run_status IN ({_REVIEWABLE_SQL})
+      AND review_state = 'PENDING_REVIEW'
+      AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.verification_id = verifications.id)"""
+
+
+def upgrade_decision_policy(con):
+    """Make undecided legacy rows reviewable and update transition guards atomically."""
+    query = "SELECT sql FROM sqlite_master WHERE name = 'verification_workflow_starts_pending'"
+    if "'step_limit'" in con.execute(query).fetchone()[0]:
+        return
+    with con:
+        con.execute("BEGIN IMMEDIATE")
+        if "'step_limit'" in con.execute(query).fetchone()[0]:
+            return
+        names = ("verification_workflow_requires_event", "verification_workflow_starts_pending",
+                 "workflow_transition_requires_operation")
+        for name in names:
+            con.execute(f"DROP TRIGGER {name}")
+        con.execute(_SEED_PENDING, (PENDING,))
+        for definition in (*_GUARDS, _OPERATION_GUARD):
+            if definition.split()[2] in names:
+                con.execute(definition)
+
+
 def migrate(con):
     """Seed status from durable evidence only. Existing history is left as written."""
     if installed(con):
@@ -240,10 +278,7 @@ def migrate(con):
         for column in EVENT_COLUMNS:
             con.execute(f"ALTER TABLE workflow_events ADD COLUMN {column} TEXT")
         con.execute(
-            """UPDATE verifications SET workflow_status = ? WHERE run_status = 'finished'
-               AND review_state = 'PENDING_REVIEW' AND coalesce(recommendation, '') <> ''
-               AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.verification_id = verifications.id)""",
-            (PENDING,),
+            _SEED_PENDING, (PENDING,),
         )
         _seed_decided(con)
         for name, table, definition in (

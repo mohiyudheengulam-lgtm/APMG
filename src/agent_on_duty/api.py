@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
 import tempfile
@@ -37,10 +37,14 @@ from agent_on_duty.schemas import Decision
 from agent_on_duty.paths import INDEX, PACKAGES, RESULTS, UPLOADS, WEB_BUILD
 
 APP_DIR = RESULTS / "app"
-WRITER = RecommendationWriter(APP_DIR / "aod.sqlite", APP_DIR / "audit")
 SAFE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
 
 app = FastAPI(title="Agent On Duty API")
+
+
+@app.exception_handler(store.DatabaseIdentityError)
+def database_identity_error(_request, exc):
+    return JSONResponse(status_code=409, content={"detail": str(exc)})
 
 
 # ------------------------------------------------------------------ helpers
@@ -52,10 +56,18 @@ def _safe(name: str) -> str:
 
 
 def _source_dir(source: str) -> Path:
-    d = APP_DIR if source == "app" else RESULTS / _safe(source)
-    if source != "app" and not (d / "aod.sqlite").exists():
+    if source == "app":
+        if (APP_DIR / "manifest.json").exists():
+            raise store.DatabaseIdentityError("The workstation location contains a benchmark manifest.")
+        return APP_DIR
+    d = store.benchmark_directory(RESULTS, _safe(source))
+    if not (d / "aod.sqlite").is_file():
         raise HTTPException(404, f"unknown source {source}")
     return d
+
+
+def _source_kind(source: str) -> store.DatabaseKind:
+    return store.WORKSTATION if source == "app" else store.BENCHMARK
 
 
 def _package_dir(pkg: str) -> Path:
@@ -65,9 +77,14 @@ def _package_dir(pkg: str) -> Path:
     raise HTTPException(404, f"unknown package {pkg}")
 
 
-def _audit(path: str) -> dict:
+def _audit(path: str, verification_id: str | None = None) -> dict:
     try:
-        return json.loads(Path(path).read_text())
+        record = json.loads(Path(path).read_bytes())
+        if not isinstance(record, dict):
+            return {}
+        if verification_id is not None and record.get("verification_id", verification_id) != verification_id:
+            return {}
+        return record
     except (OSError, UnicodeError, json.JSONDecodeError):
         return {}
 
@@ -77,12 +94,13 @@ def _rows(source: str) -> list[dict]:
     if not db.exists():
         return []
     out = []
-    for r in list_verifications(db):
-        a = _audit(r["audit_path"])
+    for r in list_verifications(db, kind=_source_kind(source)):
+        a = _audit(r["audit_path"], r["id"])
         findings = a.get("findings") or []
         out.append({
             "id": r["id"], "package_id": r["package_id"], "path": r["path"], "created_at": r["created_at"],
             "run_status": r["run_status"], "recommendation": r["recommendation"],
+            "evidence_status": store.read_verdict(r.get("evidence_verdict")).status if source == "app" else None,
             "flags": [] if not r["recommendation"] or r["recommendation"] == "NO_DISCREPANCY" else r["recommendation"].split(","),
             "review_state": r["review_state"], "decision": r["decision"], "reviewer": r["reviewer"],
             "decided_at": r["decided_at"], "override_reason": r["override_reason"],
@@ -98,9 +116,8 @@ def _rows(source: str) -> list[dict]:
 @app.get("/api/sources")
 def sources():
     out = [{"id": "app", "label": "This workstation"}]
-    if RESULTS.exists():
-        out += [{"id": d.name, "label": f"Benchmark · {d.name}"} for d in sorted(RESULTS.iterdir())
-                if d.name != "app" and (d / "aod.sqlite").exists()]
+    out += [{"id": d.name, "label": f"Benchmark · {d.name}"} for d in store.benchmark_directories(RESULTS)
+            if (d / "aod.sqlite").is_file()]
     return out
 
 
@@ -141,10 +158,13 @@ def overview(source: str = "app"):
 
 @app.get("/api/verifications/{vid}")
 def verification(vid: str, source: str = "app"):
-    row = next((r for r in list_verifications(_source_dir(source) / "aod.sqlite") if r["id"] == _safe(vid)), None)
+    db = _source_dir(source) / "aod.sqlite"
+    if not db.is_file():
+        raise HTTPException(404)
+    row = next((r for r in list_verifications(db, kind=_source_kind(source)) if r["id"] == _safe(vid)), None)
     if row is None:
         raise HTTPException(404)
-    audit = _audit(row["audit_path"])
+    audit = _audit(row["audit_path"], vid)
     gt_file = None
     if row["package_id"]:
         try:
@@ -238,12 +258,19 @@ def _workflow_db(vid: str | None, source: str, actor: WorkflowActor | None = Non
     if vid is not None:
         _safe(vid)
     db = APP_DIR / "aod.sqlite"
-    if source != "app" or not store.is_workstation_db(db):
+    if source != "app":
         raise HTTPException(403, "Financial workflow operations require a workstation verification.")
     if actor is not None and actor.role != "manager":
         raise HTTPException(403, "A simulated manager is required for this operation.")
     if not db.is_file():
         raise HTTPException(404, "Verification not found.")
+    if not store.is_workstation_db(db):
+        try:
+            store.initialize_database(db, store.WORKSTATION)
+        except store.DatabaseIdentityError:
+            raise HTTPException(403, "Financial workflow operations require an identified workstation database.") from None
+        except sqlite3.Error:
+            raise HTTPException(503, "Database operation interrupted. Refresh the stored state.") from None
     return db
 
 
@@ -274,7 +301,7 @@ def _stored_workflow(db: Path, vid: str, *, detail=False):
         con.execute("BEGIN")
         row = con.execute(
             """SELECT v.id, v.package_id, v.workflow_status, v.run_status, v.recommendation, v.review_state,
-                      d.decision, d.reviewer, d.timestamp AS decided_at,
+                      v.recommendation_json, v.evidence_verdict, d.decision, d.reviewer, d.timestamp AS decided_at,
                       d.override_reason, s.role,
                       EXISTS(SELECT 1 FROM payment_confirmations WHERE verification_id = v.id) AS confirmed
                FROM verifications v LEFT JOIN decisions d ON d.verification_id = v.id
@@ -286,7 +313,10 @@ def _stored_workflow(db: Path, vid: str, *, detail=False):
             "SELECT action_id, outcome, amount, currency FROM payment_ledger WHERE verification_id = ?", (vid,),
         )}
         outcomes = []
-        eligible = row["run_status"] == "finished" and bool(row["recommendation"])
+        verdict = store.read_verdict(row["evidence_verdict"])
+        can_approve = (workflow_state.can_approve(row["run_status"], row["recommendation"])
+                       and verdict.status == "RELIABLE")
+        decision_eligible = row["workflow_status"] == workflow_state.PENDING and not row["decision"]
         for action in store.list_actions(con, vid):
             error = _safe_action_error(action["error"])
             if action["action_type"] == reports.ACTION_TYPE and action["status"] == "DONE":
@@ -294,13 +324,22 @@ def _stored_workflow(db: Path, vid: str, *, detail=False):
                     reports.require_valid_draft(con, db, action)
                 except reports.ReportError as exc:
                     error = str(exc)
-            retryable = (eligible and row["role"] == "manager" and action["status"] in ("PENDING", "FAILED")
-                         and action["action_type"] in actions.SUPPORTED_ACTIONS)
+            retryable = (row["role"] == "manager" and action["status"] in ("PENDING", "FAILED")
+                         and action["action_type"] in actions.SUPPORTED_ACTIONS
+                         and (can_approve or action["action_type"] in ("BLOCK_PAYMENT", "HOLD_PAYMENT")))
             outcomes.append({"id": action["id"], "type": action["action_type"], "status": action["status"],
                              "attempt_count": action["attempt_count"], "error": error, "retryable": retryable,
                              "ledger": ledger.get(action["id"])})
-        result = {"decision": row["decision"], "reviewer": row["reviewer"], "reason": row["override_reason"],
-                "decision_eligible": eligible and row["workflow_status"] == workflow_state.PENDING and not row["decision"],
+        audit_sync_pending = con.execute(
+            "SELECT 1 FROM decision_audit_sync_pending WHERE verification_id = ?", (vid,),
+        ).fetchone()
+        result = {"audit_sync_warning": store.AUDIT_SYNC_WARNING if audit_sync_pending else None,
+                "decision": row["decision"], "reviewer": row["reviewer"], "reason": row["override_reason"],
+                "evidence_verdict": verdict.model_dump(),
+                "decision_eligible": decision_eligible,
+                "approval_eligible": decision_eligible and can_approve,
+                "incomplete_run": row["run_status"] in ("error", "step_limit"),
+                "rejection_creates_report": decision_eligible and store.can_draft_rejection(row),
                 "flagged": bool(row["recommendation"] and row["recommendation"] != "NO_DISCREPANCY"),
                 "needs_confirmation": not row["confirmed"] and any(
                     a["retryable"] and a["type"] == "AUTHORIZE_PAYMENT" for a in outcomes),
@@ -320,7 +359,7 @@ def _stored_workflow(db: Path, vid: str, *, detail=False):
 @app.get("/api/workflows")
 def workflows(source: str = "app", status: str | None = None):
     db = APP_DIR / "aod.sqlite"
-    if source == "app" and store.is_workstation_db(db) and not db.is_file():
+    if source == "app" and not db.exists() and not (db.parent / "manifest.json").exists():
         return []
     db = _workflow_db(None, source)
     if status is not None and status not in (*workflow_state.STATUSES, "unset"):
@@ -602,14 +641,16 @@ def _worker():
             pdir = _package_dir(job["package"])
             job.update(status="running", stage="Extracting documents & building index",
                        started_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
-            pipeline.prepare(pdir, job["path"], INDEX)
+            pipeline.prepare(pdir, job["path"], pipeline.workstation_index(INDEX),
+                             source_pages=True)
             job["stage"] = "Agent verifying"
 
             def on_step(step):
                 with LOCK:
                     job["steps"].append(asdict(step))
 
-            run, vid = pipeline.verify(pdir, job["path"], INDEX, WRITER, extra={"source": "app"}, on_step=on_step,
+            writer = RecommendationWriter(APP_DIR / "aod.sqlite", APP_DIR / "audit", kind=store.WORKSTATION)
+            run, vid = pipeline.verify(pdir, job["path"], INDEX, writer, extra={"source": "app"}, on_step=on_step,
                                        assisted=job.get("assisted", False))
             job.update(status="done", stage="Saved as PENDING_REVIEW", verification_id=vid,
                        recommendation=run.recommendation.label if run.recommendation else None, run_status=run.status.value)
@@ -626,6 +667,7 @@ def _enqueue(package: str, path: str, assisted: bool) -> dict:
     if path not in ("A", "B"):
         raise HTTPException(400, "path must be A or B")
     _package_dir(package)
+    store.initialize_database(APP_DIR / "aod.sqlite", store.WORKSTATION)
     jid = uuid.uuid4().hex[:10]
     JOBS[jid] = {"id": jid, "package": package, "path": path, "assisted": assisted, "status": "queued", "stage": "Queued",
                  "steps": [], "created_at": datetime.now(timezone.utc).isoformat(timespec="microseconds")}
@@ -669,13 +711,14 @@ def job(jid: str):
 
 @app.get("/api/benchmarks")
 def benchmarks():
-    return [d.name for d in sorted(RESULTS.iterdir()) if (d / "summary.json").exists()] if RESULTS.exists() else []
+    return [d.name for d in store.benchmark_directories(RESULTS)
+            if (d / "aod.sqlite").is_file() and (d / "summary.json").is_file()]
 
 
 @app.get("/api/benchmarks/{tag}")
 def benchmark(tag: str):
-    d = RESULTS / _safe(tag)
-    if not (d / "summary.json").exists():
+    d = store.benchmark_directory(RESULTS, _safe(tag))
+    if not (d / "aod.sqlite").is_file() or not (d / "summary.json").is_file():
         raise HTTPException(404)
     runs = list(csv.DictReader((d / "runs.csv").open())) if (d / "runs.csv").exists() else []
     manifest = json.loads((d / "manifest.json").read_text()) if (d / "manifest.json").exists() else {}

@@ -22,8 +22,8 @@ REASON = "Clarify the supplier-facing instructions"
 NOTES = {"notes": {"value": "Please review the surcharge with your invoice team."}}
 
 
-def report_fixture(db, flagged=True):
-    vid = save(db, flagged=flagged)
+def report_fixture(db):
+    vid = save(db, flagged=True)
     actions.decide_and_run(db, vid, Decision.REJECTED, "Rejecting manager", role="manager")
     return vid, reports.current_report(db, vid)
 
@@ -141,15 +141,15 @@ def test_changed_package_file_cannot_supply_factual_evidence(http):
     from agent_on_duty import api
 
     client, db = http
-    vid, report = report_fixture(db, flagged=False)
+    vid, report = report_fixture(db)
     request(db, vid, report)
-    changed = api.PACKAGES / "SYN" / "synthetic.pdf"
+    changed = api.PACKAGES / "SYN" / "replacement.pdf"
     changed.parent.mkdir(parents=True)
     changed.write_bytes(b"synthetic replacement package")
     base = f"/api/verifications/{vid}/report/revision"
-    assert client.get(base).json()["citations"] == []
+    assert client.get(base).json()["citations"] == SOURCE
     assert client.post(base + "/proposal", json=EDITOR | target(report) | {
-        "edits": {"supplier_name": {"value": "Vendor", "evidence": SOURCE}},
+        "edits": {"supplier_name": {"value": "Vendor", "evidence": [{"document": changed.name, "page": 1}]}},
     }).status_code == 409
     assert prepare(db, vid, report)["proposal"]
 

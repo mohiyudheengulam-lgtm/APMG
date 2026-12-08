@@ -26,12 +26,19 @@ The manager-only retry and report-change request are conservative MVP defaults. 
 | Decision | UI action and effect |
 | --- | --- |
 | APPROVED | **Authorize payment (local)** records local payment authorization. Bank payment is outside scope. A flagged approval requires written justification and confirmed payment amount. |
-| REJECTED | **Reject and draft discrepancy report** blocks authorization immediately and creates a draft report. |
+| REJECTED | **Reject and draft discrepancy report** records a local payment block. A finished run with reliable saved findings also creates a draft report. Other rejections route to internal review. |
 | OVERRIDDEN | **Override and hold for internal review** requires a reason, holds payment and routes to internal review. |
 
-Allow decisions only for eligible saved workstation verifications with successful results and pending human review. Keep failed, superseded when known, benchmark and already-decided runs ineligible. Require human confirmation of missing or unreliable supplier, invoice identifier, currency, payable total and recipient when the operation depends on them. Preserve original values and confirmation provenance. Treat source defaults and filename-derived identifiers as unverified. Keep discrepancy impact separate from invoice amount.
+A manager can decide a saved workstation verification that is pending human review. Approval requires a finished run with a recommendation. A failed or step-limited verification permits only rejection or override, both with a written reason. Partial findings from those runs cannot authorize payment or feed a supplier report. Keep superseded when known, benchmark and already-decided runs ineligible. Require human confirmation of missing or unreliable supplier, invoice identifier, currency, payable total and recipient when the operation depends on them. Preserve original values and confirmation provenance. Treat source defaults and filename-derived identifiers as unverified. Keep discrepancy impact separate from invoice amount.
 
 ## 3. Persistence and action execution
+
+### Database initialization and recovery
+
+The workstation writes decisions only to its identified database under results/app/aod.sqlite. The identity is stored in the database itself. Moving a benchmark database or removing its neighboring manifest cannot make it a workstation database. Benchmark evidence can be viewed through its benchmark source, and the benchmark runner writes only verification records under the selected benchmark tag. The tag app is reserved for the workstation.
+
+Initialize a new database through the normal workstation verification entry point or the benchmark runner. For a legacy workstation, keep the original database and audit directory together so the store can verify the saved app provenance. For a legacy benchmark, keep the original manifest and any audit evidence together with the database. The store refuses ambiguous or conflicting files. Preserve the affected files and recover their trusted companions before retrying initialization. The historical decisions and OCR metadata remain available after a verified migration.
+
 
 Use additive changes to the workstation SQLite schema. Keep legacy verification and decision records readable. Legacy undecided records are subject to the same eligibility checks and historical decisions produce no implicit downstream actions.
 
@@ -52,11 +59,26 @@ For authorization, also check a verified supplier/invoice identity across workst
 
 ### A08–A10 service integration
 
-The workstation service takes an explicit simulated manager role and reviewer name. It records the decision and pending intents before executing supported actions from SQLite. The workstation API uses this service for financial writes. Legacy Streamlit shows review information and directs managers to the web workstation for financial controls. A rejection creates separate payment block and draft intents. The runner commits the block attempt first and records the draft attempt in a separate transaction. Override decisions produce a local hold for internal review.
+The workstation service takes an explicit simulated manager role and reviewer name. It records the decision and pending intents before executing supported actions from SQLite. The workstation API uses this service for financial writes. Legacy Streamlit shows review information and directs managers to the web workstation for financial controls. Every rejection creates a payment block intent. A finished run with reliable saved findings also creates a draft intent. The runner commits the block attempt first and records any draft attempt in a separate transaction. When no draft is planned, the rejection routes directly to internal review and the action panel shows the actual block outcome and any retry. Override decisions produce a local hold for internal review.
 
 Every local payment authorization requires a manager confirmation tied to that verification. The confirmation supplies the supplier identifier, invoice number, exact decimal payable amount, currency and an evidence reference. The ledger records the confirming actor, role and time separately from the original audit trace and sign-off. The store compares normalized confirmed supplier and invoice identifiers within the workstation. A match with an existing authorization fails closed, including when amount or currency conflicts. The comparison can miss supplier aliases or differently identified invoices, and can group identifiers that differ only by punctuation. A manager must review conflicts. The evidence reference is part of the demo confirmation contract and does not provide independent validation of a source document.
 
-SQLite is authoritative for the decision, action outcomes and local ledger. The existing decision JSON projection reports write or parse failures to its caller. To repair it, read the verification's audit path and committed decision in SQLite. Preserve or recover the original trace from a trusted copy, then refresh just the review state and manager decision fields from SQLite. Write a validated replacement beside the original before publishing it. A committed decision is already final during repair. The ledger and action events remain available in SQLite.
+SQLite is authoritative for the decision, action outcomes and local ledger. When audit JSON synchronization fails, the decision and its actions still proceed from SQLite. The successful decision response shows the committed decision, actual action outcomes and a synchronization warning. The warning remains on verification detail after reload and is available through the workflow API. A downstream action failure has its own status, error and manager retry controls.
+
+### Repair an audit JSON projection
+
+1. Identify the verification and its recorded audit path in the workstation database. Keep a copy of the database and preserve any damaged file separately for inspection.
+2. Recover the original audit trace from a trusted backup and verify that it belongs to the same verification. Restore it to the recorded path when the workstation is idle. If no verified copy is available, retain the warning and use the persisted decision and actions for review.
+3. In the local project Python environment, call the repair helper with the workstation database and verification ID. It projects only the saved review and decision fields and clears the pending marker after replacing the JSON successfully.
+
+   ```python
+   from pathlib import Path
+   from agent_on_duty.audit.store import repair_decision_audit
+
+   repair_decision_audit(Path(r"<workstation aod.sqlite path>"), "<verification ID>")
+   ```
+
+4. Reload verification detail and confirm the warning clears and the decision and action outcomes still match SQLite.
 
 ### A11 manual recovery
 
@@ -74,9 +96,11 @@ Next.js offers a self-declared Manager or Procurement role. Managers can approve
 
 The API requires the manager role and a reviewer name for decision, first confirmation and retry requests. It checks workstation scope and action ownership. Procurement can upload documents, verify packages, inspect evidence and view outcomes. M3 and M4 introduce the agreed procurement operations for report drafts, supplier communication, approved exports, manual dispatch and permitted case management.
 
-The Approvals page links to recorded outcomes. Verification detail shows the committed decision, action status, attempt count, applicable ledger outcome and display-safe errors. If a submission response fails, the interface reads the stored state again. A manager can enter missing first-time confirmation and retry an eligible action. The action panel shows the persisted draft state and any artifact integrity error.
+The Approvals page links to recorded outcomes. Verification detail shows the committed decision, action status, attempt count, applicable ledger outcome and display-safe errors. If a submission response fails, the interface reads the stored state again and keeps the error visible. If an interrupted response or HTTP 503 leaves the outcome uncertain, the panel shows a recovery notice only when the persisted decision, reviewer and reason match the submission. HTTP 409 remains an error. A manager can enter missing first-time confirmation and retry an eligible action. The action panel shows the persisted draft state and any artifact integrity error.
 
 ## 4. Report, export and dispatch
+
+Drafts and revisions retain business punctuation in finding and evidence labels, such as item 10/20 and contract MSA §4.2. The report renderer checks supported characters and glyphs. The workstation generates artifact paths from the action and version identifiers and independently checks path containment and the artifact hash.
 
 ### A14 field mapping
 
@@ -88,7 +112,7 @@ The Approvals page links to recorded outcomes. Verification detail shows the com
 | Source references | Every saved `evidence` reference contributes its document label and recorded page, in order. References come from the stored recommendation. |
 | Supplier identifier, invoice number and purchase order number | “Unverified in saved evidence.” The current saved recommendation and rejection records do not pin independently verified values for these fields. Filenames, package labels and defaults provide no identity confirmation. |
 
-The draft is projected from the saved recommendation linked to the committed rejection. The document omits calculation formulas, manager identity and rationale, audit traces and unrelated fields. The runner uses no live source PDFs. A malformed finding, unsafe label or unsupported glyph produces a visible failed action for the whole report. An empty recommendation produces a draft that says the saved recommendation recorded no findings.
+The draft is projected from the saved recommendation linked to the committed rejection. The document omits calculation formulas, manager identity and rationale, audit traces and unrelated fields. The runner uses no live source PDFs. The decision writer checks the saved recommendation identity and schema and requires at least one finding from a finished run before creating a draft intent. Empty, missing, malformed or mismatched recommendation data leaves the payment block as the only rejection action. An unsafe display label or unsupported glyph on an otherwise eligible draft produces a visible report action failure. Saved historical decisions and report versions remain in history.
 
 ### A15 local artifact and recovery
 
@@ -144,7 +168,8 @@ The test used local artifacts and exercised the attestation control without send
 | --- | --- | --- |
 | PENDING_MANAGER_REVIEW | Recorded APPROVED decision | PAYMENT_AUTHORIZATION_PENDING |
 | PAYMENT_AUTHORIZATION_PENDING | Unique local authorization recorded | RESOLVED |
-| PENDING_MANAGER_REVIEW | Recorded REJECTED decision | REPORT_DRAFT_PENDING |
+| PENDING_MANAGER_REVIEW | Recorded REJECTED decision with reliable findings and block and draft intents | REPORT_DRAFT_PENDING |
+| PENDING_MANAGER_REVIEW | Recorded REJECTED decision with a block intent and no supplier report | INTERNAL_REVIEW |
 | REPORT_DRAFT_PENDING | Block and initial draft actions succeed, or the manager publishes the requested revision with the block and initial draft already recorded | REPORT_AWAITING_APPROVAL |
 | PENDING_MANAGER_REVIEW | Recorded OVERRIDDEN decision | INTERNAL_REVIEW |
 | REPORT_AWAITING_APPROVAL | Manager approves current version and hash | REPORT_APPROVED_AWAITING_DISPATCH |
@@ -168,3 +193,23 @@ The existing verification pages use the workstation workflow list, detail and hi
 A35 passed EV01–EV12, the 192-test backend regression and six connected Chrome checkpoints. The synthetic lifecycle verified the local workflow through separate dispatch attestation. The [evaluation record](agent_on_duty_evaluation.md) gives the tested commit, commands, results and limits. Integrated RAG/OKF evaluation remains NOT RUN. The benchmark baseline is main after Area 5 and Navya OCR merge. The integrated demo baseline adds the merged post-approval PR.
 
 The December 3 design considered authenticated accounts, a separate case and immutable invoice revision model, scheduled action recovery and correction-specific retrieval. December 6 team feedback supersedes those proposals. A27–A33 and A36 are deferred. Correction upload validation, immutable input revisions, new queue jobs, correction-specific retrieval, stale-cache isolation across corrections and new correction decisions are outside the retained test scope. An optional link between verification records may follow essential tests and provides provenance only. Preserve original evidence, decisions, report versions and workflow events within the retained scope.
+
+## Final integration evidence
+
+The [Batch 4 evaluation](agent_on_duty_evaluation.md#a38-review-remediation--batch-4-final-integration-validation) verifies the completed and incomplete decision paths, report lifecycle, audit warning recovery and persistent database boundary using disposable data. At this historical checkpoint, finished-run OCR warning handling was open. See the current evidence reliability policy below. The checks cover local authorization, local email export and simulated human dispatch attestation.
+
+## Evidence reliability before a financial decision
+
+Workstation verifications carry a saved SQLite evidence verdict. A finished run can be approved only with RELIABLE evidence and the existing payment and manager safeguards. UNCERTAIN or UNRELIABLE evidence permits a reasoned rejection or override for internal review. The rejection still records a payment block, and override records a hold. A new supplier draft or revision requires reliable support for the findings. The workstation blocks the whole draft when missing evidence could change it.
+
+A failed or skipped OCR page in an invoice, PO or goods receipt blocks approval. The same applies to a master agreement needed for surcharge matching. An unread master agreement outside the calculation can be noncritical when the required records are complete, the invoice has no surcharge, and retrieval, clauses and findings do not use that agreement. Other ambiguous loss stays uncertain. A real discrepancy in readable records may still be reliable. Successful OCR on a required page stays uncertain when the structured extraction cannot reconcile that text with the required values.
+
+Legacy rows without a verdict are treated as UNCERTAIN. Existing decisions, ledger rows, published report versions and audit events are retained. The pending-action, confirmation and retry guards continue to block authorization even if its decision already committed. A fresh verification can provide new evidence for human review.
+
+### Batch 4C handoff
+
+The current reliability policy remains conservative when OCR text cannot be reconciled with structured data or required evidence is ambiguous. Managers can record reasoned internal-review decisions. Existing reports, decisions and ledger entries remain available in history. [Final regression record](agent_on_duty_evaluation.md#a38-batch-4c-final-integration-regression)
+
+### Contract applicability and the Approvals queue
+
+When the invoice has a surcharge, the workstation requires one applicable agreement from existing linkage and verified clause evidence. Multiple candidate agreements or missing linkage evidence keep the verification uncertain for authorization and new report generation. A citation alone does not choose the governing agreement. Reasoned rejection or override remains available for internal review. The default Approvals queue includes pending finished runs with uncertain or unreliable evidence, even when the recommendation contains no discrepancy flags.

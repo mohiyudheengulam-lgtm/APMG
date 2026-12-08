@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from agent_on_duty.agent.react import AgentRun, RunStatus
 from agent_on_duty.audit import actions, store
+from agent_on_duty.evidence import EvidenceVerdict
 from agent_on_duty.schemas import Decision, Finding, Flag, Recommendation, SourceRef
 
 
@@ -21,12 +22,18 @@ def db(tmp_path, monkeypatch):
     return tmp_path / "app" / "aod.sqlite"
 
 
-def save(db, *, flagged=False, status=RunStatus.FINISHED):
+RELIABLE_EVIDENCE = EvidenceVerdict(status="RELIABLE", reasons=[])
+
+
+def save(db, *, flagged=False, status=RunStatus.FINISHED, kind=store.WORKSTATION, evidence=RELIABLE_EVIDENCE):
     findings = [Finding(flag=Flag.SURCHARGE, amount=Decimal("98.11"),
                         evidence=[SourceRef(document="synthetic.pdf", page=1)])] if flagged else []
     run = AgentRun(package_id="SYN", path="B", status=status,
                    recommendation=Recommendation(package_id="SYN", findings=findings))
-    return store.RecommendationWriter(db, db.parent / "audit").save(run)
+    store.initialize_database(db, kind)
+    return store.RecommendationWriter(db, db.parent / "audit", kind=kind).save(
+        run, extra={"source": "app"} if kind == store.WORKSTATION else {"tag": db.parent.name, "run": 1}, evidence=evidence,
+    )
 
 
 def approve(db, vid, decision=Decision.APPROVED, reason=None):
@@ -55,7 +62,7 @@ def attempt_events(db):
     (Decision.OVERRIDDEN, {"HOLD_PAYMENT"}),
 ])
 def test_a08_decision_creates_only_permitted_pending_actions(db, decision, types):
-    vid = save(db)
+    vid = save(db, flagged=decision == Decision.REJECTED)
     approve(db, vid, decision, "Synthetic reason" if decision == Decision.OVERRIDDEN else None)
     pending = rows(db, "actions")
     assert {row["action_type"] for row in pending} == types
@@ -64,7 +71,7 @@ def test_a08_decision_creates_only_permitted_pending_actions(db, decision, types
 
 
 def test_a08_pending_intent_and_decision_roll_back_together(db, monkeypatch):
-    vid = save(db)
+    vid = save(db, flagged=True)
     original = store.create_action
 
     def fail_on_report(con, verification_id, action_type):
@@ -81,13 +88,14 @@ def test_a08_pending_intent_and_decision_roll_back_together(db, monkeypatch):
 
 def test_a08_benchmark_and_invalid_signoff_cannot_execute(db):
     bench = db.parent.parent / "benchmark" / db.name
-    bench_vid = save(bench)
+    bench_vid = save(bench, kind=store.BENCHMARK)
     with pytest.raises(ValueError, match="workstation"):
         approve(bench, bench_vid)
-    store.approve(bench, bench_vid, Decision.REJECTED, "Legacy reviewer")
+    with pytest.raises(ValueError, match="workstation"):
+        store.approve(bench, bench_vid, Decision.REJECTED, "Legacy reviewer")
     with pytest.raises(ValueError, match="workstation"):
         actions.run_pending_actions(bench, bench_vid)
-    with closing(store.connect(bench)) as con:
+    with closing(sqlite3.connect(bench.as_uri() + "?mode=ro", uri=True)) as con:
         assert con.execute("SELECT 1 FROM sqlite_master WHERE name = 'actions'").fetchone() is None
 
     vid = save(db)
@@ -166,7 +174,7 @@ def test_a09_invalid_confirmation_does_not_authorize(db, mismatch):
     (Decision.REJECTED, "PAYMENT_BLOCKED"), (Decision.OVERRIDDEN, "PAYMENT_ON_HOLD"),
 ])
 def test_a09_block_and_hold_without_monetary_claims(db, decision, outcome):
-    vid = save(db)
+    vid = save(db, flagged=decision == Decision.REJECTED)
     reason = "Internal review needed" if decision == Decision.OVERRIDDEN else None
     approve(db, vid, decision, reason)
     actual = {row["action_type"]: row["status"] for row in actions.run_pending_actions(db, vid)}
@@ -182,7 +190,7 @@ def test_a09_block_and_hold_without_monetary_claims(db, decision, outcome):
 
 def test_a09_failed_verification_cannot_authorize(db):
     vid = save(db, status=RunStatus.ERROR)
-    with pytest.raises(ValueError, match="successful verification"):
+    with pytest.raises(ValueError, match="finished verification"):
         approve(db, vid)
     assert rows(db, "decisions") == rows(db, "payment_ledger") == []
 
@@ -243,7 +251,7 @@ def test_a10_event_write_failure_rolls_back_ledger_and_action(db):
 
 
 def test_a10_events_are_append_only(db):
-    vid = save(db)
+    vid = save(db, flagged=True)
     approve(db, vid, Decision.REJECTED)
     actions.run_pending_actions(db, vid)
     with closing(store.connect(db)) as con, con:
@@ -257,11 +265,11 @@ def test_a10_events_are_append_only(db):
     assert attempt_events(db)[0]["actor"] == "Reviewer"
 
 
-def test_a10_json_projection_error_surfaces_after_sqlite_commit(db):
+def test_a10_json_projection_warning_persists_after_sqlite_commit(db):
     vid = save(db)
     (db.parent / "audit" / f"{vid}.json").write_text("invalid json", encoding="utf-8")
-    with pytest.raises(json.JSONDecodeError):
-        approve(db, vid, Decision.REJECTED)
+    assert approve(db, vid, Decision.REJECTED).decision == Decision.REJECTED
+    assert rows(db, "decision_audit_sync_pending") == [{"verification_id": vid}]
     assert rows(db, "decisions")[0]["decision"] == "REJECTED"
     assert {row["status"] for row in rows(db, "actions")} == {"PENDING"}
     actions.run_pending_actions(db, vid)
@@ -345,7 +353,7 @@ def test_a11_missing_evidence_requires_separate_manager_confirmation(db):
 
 
 def test_a11_report_retry_preserves_workstation_and_action_guards(db):
-    vid = save(db)
+    vid = save(db, flagged=True)
     approve(db, vid, Decision.REJECTED)
     report = next(row for row in rows(db, "actions") if row["action_type"] == "DRAFT_DISCREPANCY_REPORT")
     with pytest.raises(KeyError):
@@ -417,10 +425,12 @@ def test_a11_recovers_confirmation_after_json_projection_failure(db):
     vid = save(db)
     audit = db.parent / "audit" / f"{vid}.json"
     audit.write_text("synthetic damaged trace", encoding="utf-8")
-    with pytest.raises(json.JSONDecodeError):
-        actions.decide_and_run(db, vid, Decision.APPROVED, "Original manager", role="manager", confirmation=confirm(vid))
+    _, outcomes = actions.decide_and_run(
+        db, vid, Decision.APPROVED, "Original manager", role="manager", confirmation=confirm(vid),
+    )
     action, = rows(db, "actions")
-    assert action["status"] == "PENDING"
-    assert retry(db, action)["status"] == "DONE"
+    assert outcomes == [action] and action["status"] == "DONE"
+    assert retry(db, action) == action
+    assert rows(db, "payment_ledger")[0]["amount"] == "123.4700"
     assert audit.read_text(encoding="utf-8") == "synthetic damaged trace"
     assert rows(db, "decisions")[0]["reviewer"] == "Original manager"

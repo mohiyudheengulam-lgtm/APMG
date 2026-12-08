@@ -52,6 +52,20 @@ node scripts/post_approval_demo/check.mjs $run
 
 For a manual demo, open the printed links and follow the steps below. The automated and manual versions each consume pending records. To reset, stop the fixture server with Ctrl+C and start it again with a new `$run`. The same static export can be reused. Retain the old run for evidence or discard its generated data after review. The Chrome check launches a fresh profile each time.
 
+## How to demo in 5 minutes
+
+Before the demo, complete the setup and locked build above. Start an isolated server for the original lifecycle. Run the Chrome checker once against it and keep the server running so the recorded lifecycle is ready to show. For the remediation examples, prepare separate runs with `--decision-checks` and `--decision-policy-checks` on both the server and checker. Use the printed fixture links or open their verification IDs from `fixture.json`.
+
+| Time | Show |
+| --- | --- |
+| 0:00–0:45 | Open the clean verification. Show the manager decision, one local ledger authorization for 102.3000 EUR and the transition to **Local payment authorized**. |
+| 0:45–2:00 | Open the lifecycle verification. Expand **Workflow history** and show the payment block, v1 approval, revision and fresh v2 approval. Point out that the manager approved the version that was previewed. |
+| 2:00–3:15 | Open the downloaded local `.eml` draft and its v2 PDF attachment. On the verification show the separate dispatch attestation and **Awaiting corrected invoice**. The demonstration uses a simulated attestation and no email is sent. |
+| 3:15–4:15 | Open the warning fixture, reload and show the persisted audit synchronization warning alongside the stored decision. Open the failed verification from the policy run and show the reasoned rejection, payment block and **Internal review** without a supplier report. |
+| 4:15–5:00 | Summarize the boundaries. Role and reviewer name are self-declared. The ledger records local authorization. A benchmark database keeps its identity after a move, so the workstation refuses workflow writes to it. |
+
+For a live click-through, start with a fresh original fixture and use the detailed steps below. The staged walkthrough above leaves time to discuss the outcomes.
+
 ## Demonstration script
 
 ### 1. Clean invoice and local authorization
@@ -68,7 +82,13 @@ For a manual demo, open the printed links and follow the steps below. The automa
 4. Switch to Procurement `Lifecycle dispatch buyer`. Enter `synthetic.supplier@example.test`, tick the verification checkbox and confirm the recipient. Export and download the local `.eml`. Show the unsent draft and its approved v2 attachment. The workflow stays **Report approved, awaiting dispatch**.
 5. For this synthetic exercise, leave the draft local. Use the dispatch checkbox to simulate a human attestation and record reference `Synthetic A38 attestation` with **Record actual dispatch**. Expect **Awaiting corrected invoice** (`AWAITING_CORRECTED_INVOICE`). Expand **Workflow history** to show the dispatch event and retained timeline. Reload, confirm the attestation is still recorded and show that revisions are closed.
 
-## Evidence and scope
+## Batch 4 validation and handoff
+
+The integration worktree at 8c73132096789ede725bcb2b987dc1a22e244993 passed 294 backend tests, all EV01–EV12, the fresh locked frontend build and 15 Chrome checkpoints across the original and remediation modes. The full command record and acceptance reassessment are in the [Batch 4 evaluation](agent_on_duty_evaluation.md#a38-review-remediation--batch-4-final-integration-validation). The historical results below remain evidence for their own snapshots.
+
+Before merge, coordinate the audit-store initialization and workflow connection contract with the API and Streamlit owners. Review the shared runner, evaluator and OCR sensitivity entry points with the benchmark and OCR owners. Confirm that existing benchmark databases retain their original manifest and that reserved tag handling and reopening are verified on disposable copies. Finished-run OCR warning policy was open at this checkpoint and was addressed in Batch 4B. No publication or integrated live benchmark was part of Batch 4. A38 and M6 remain **IN_PROGRESS**.
+
+## Historical evidence and scope
 
 | Check | Result |
 | --- | --- |
@@ -87,13 +107,13 @@ The focused run used the commands above with the existing Python environment. Te
 | v2 PDF and decoded attachment | `59f096d09705d6acdfd6c88077add7613cc08a0e9b0cfe3d7f24658aecdf52b6` |
 | Canonical and downloaded .eml | `7d324852127635dc39c196301aa639ebde695511d65be5ad602151b98ea25387` |
 
-## Diff review and integration
+## Historical diff review and integration
 
 Reviewed against approved feature base `7e8e9a91be6faf44eeb8f07bc2708a75d01def6c` and the published M4 checkpoint. The feature delta consists of the previously verified API, SQLite services, workflow UI and tests, plus the workflow documentation and synthetic demo. Beyond the published checkpoint, the application has no content changes. `communication.py` has a pre-existing worktree status entry with zero content diff. The individual candidate includes the four-line A35 persisted-status assertion. New review candidates are the evaluation and architecture documents, this handover and the two demo scripts, alongside the existing plan, workflow and progress updates.
 
 No SQLite, PDF, .eml, browser profile, build output or dependency artifacts appeared in the candidate diff. Review of changed text and fixture contents found no confidential business inputs, and a targeted scan found no common credential signatures. The personal `docs/discrepancy_resolution/agent_on_duty_instructions.md` is untracked and excluded from the intended change. The index is empty of staged changes.
 
-A38 remains **IN_PROGRESS** pending final PR readiness approval. Stream A merged confirmed main `92341f2c31bbc9ee8fb9c36cd3e95a9781b6ccb1` and published candidate `f6b5eb001d2d8843bd88899b126d3d8e5892573a` in that parent order at local commit `a72f842cf2251ac845735364b7958e474ff9694a` on `feature/sara/post-approval-integration`. Integrated validation covered 257 backend tests in 165.09 s, including EV01–EV12, the focused synthetic calculator-to-report/OCR audit check and benchmark isolation. Lint, TypeScript, a fresh locked static build and all six Chrome checkpoints passed. The [integrated evaluation record](agent_on_duty_evaluation.md#a38-stream-a--integrated-validation-2026-12-07) identifies the unstaged test and exact commands. Confirm the finished-run OCR warning policy during readiness review. The team's comparative Path A/Path B run remains separate on its agreed frozen baseline.
+A38 remains **IN_PROGRESS** pending final PR readiness approval. Stream A merged confirmed main `92341f2c31bbc9ee8fb9c36cd3e95a9781b6ccb1` and published candidate `f6b5eb001d2d8843bd88899b126d3d8e5892573a` in that parent order at local commit `a72f842cf2251ac845735364b7958e474ff9694a` on `feature/sara/post-approval-integration`. Integrated validation covered 257 backend tests in 165.09 s, including EV01–EV12, the focused synthetic calculator-to-report/OCR audit check and benchmark isolation. Lint, TypeScript, a fresh locked static build and all six Chrome checkpoints passed. The [integrated evaluation record](agent_on_duty_evaluation.md#a38-stream-a--integrated-validation-2026-12-07) identifies the unstaged test and exact commands. At this historical checkpoint the OCR warning policy was open. See Batch 4B for the implemented policy. The team's comparative Path A/Path B run remains separate on its agreed frozen baseline.
 
 Known limits include self-declared identities, workstation-only duplicate matching, mutable source files and a fixed recipient per report version. Ledger entries are local. Dispatch is a human attestation. Delivery, real payment, live extraction, live Ollama and integrated RAG/OKF compatibility were outside this demo. Correction processing (A27–A33) and workflow KPI measurement (A36) are deferred. See the [architecture](agent_on_duty_architecture.md), [workflow rules](agent_on_duty_business_workflow.md), [plan](agent_on_duty_plan.md) and [progress log](agent_on_duty_progress.md).
 
@@ -106,3 +126,66 @@ Known limits include self-declared identities, workstation-only duplicate matchi
 **Validation** — On merge `a72f842cf2251ac845735364b7958e474ff9694a` with the focused synthetic test, 257 backend tests passed, including EV01–EV12, merged calculator-to-report and OCR audit persistence, and benchmark isolation. Frontend lint, TypeScript, fresh locked static build and six Chrome demo checkpoints passed. The historical individual run recorded 192 backend passes. Review the shared store for the two added OCR audit fields and preserved workstation transaction guards.
 
 **Scope** — Workstation workflow only. Benchmark workflow-write isolation is covered by synthetic tests. Integrated RAG/OKF evaluation, corrected invoice processing, payment execution and email delivery are outside this evidence.
+
+## Batch 4B handover
+
+Use a fresh synthetic fixture and pass --decision-policy-checks to both the server and Chrome checker. In the five-minute demo's remediation segment, open the unreliable fixture. It is a finished run whose required PO page is unreadable. Show the persisted verdict and page number, the available reasoned rejection or override, and the resulting internal-review status without a new supplier report. Reload to show that the verdict remains visible. The clean and reliable discrepancy paths keep their existing controls.
+
+Prior records and report versions remain available for inspection. Legacy pending authorizations without a verdict stay blocked. Coordinate the shared extraction, retrieval and workflow integration described in the architecture before any publication.
+
+### Batch 4C handoff
+
+Use the original lifecycle and the evidence reliability fixture for the five-minute walkthrough. In the policy fixture, show the finished unreliable run, its saved page reason, the unavailable approval and the durable internal-review outcome. The demonstration uses synthetic records. Teammate review of extraction, retrieval and the workstation database contract remains pending. [Final regression record](agent_on_duty_evaluation.md#a38-batch-4c-final-integration-regression)
+
+The Batch 4C original and remediation browser modes passed 16 checkpoints against the current export. The full backend run passed 310 tests, including all EV01-EV12 selectors and the assisted-fallback warning regression. Use the existing five-minute walkthrough and the policy fixture's finished unreliable case.
+
+### Batch 5B reviewer walkthrough
+
+In the policy fixture, open Approvals on its default filter. The finished unreliable validation case is listed even though its recommendation says NO_DISCREPANCY. Open it to see the durable evidence warning and internal-review options. For required surcharge evidence, multiple linked agreements remain a reason for internal review until applicability can be established. The report restriction and remaining Stream B limits still apply.
+
+### Batch 5B staging allowlist for a separately authorized publication
+
+~~~text
+docs/post-approval/agent_on_duty_architecture.md
+docs/post-approval/agent_on_duty_business_workflow.md
+docs/post-approval/agent_on_duty_evaluation.md
+docs/post-approval/agent_on_duty_handover.md
+docs/post-approval/agent_on_duty_progress.md
+scripts/evaluate.py
+scripts/post_approval_demo/check.mjs
+scripts/post_approval_demo/serve.py
+scripts/run_benchmark.py
+scripts/run_ocr_sensitivity.py
+src/agent_on_duty/api.py
+src/agent_on_duty/audit/actions.py
+src/agent_on_duty/audit/reports.py
+src/agent_on_duty/audit/revisions.py
+src/agent_on_duty/audit/store.py
+src/agent_on_duty/audit/workflow.py
+src/agent_on_duty/evidence.py
+src/agent_on_duty/extraction/check.py
+src/agent_on_duty/extraction/extract.py
+src/agent_on_duty/pipeline.py
+src/agent_on_duty/retrieval/path_b.py
+src/agent_on_duty/ui/app.py
+tests/test_action_persistence.py
+tests/test_benchmark_validation.py
+tests/test_database_identity.py
+tests/test_discrepancy_reports.py
+tests/test_evidence_reliability.py
+tests/test_hitl.py
+tests/test_post_approval_integration.py
+tests/test_post_decision_actions.py
+tests/test_report_approval.py
+tests/test_report_communication.py
+tests/test_report_revisions.py
+tests/test_workflow_api.py
+tests/test_workflow_status.py
+web/src/app/approvals/page.tsx
+web/src/components/decision.tsx
+web/src/lib/api.ts
+~~~
+
+### Draft PR #10 update
+
+Batch 5B closes the local contract-applicability and queue findings. Required evidence with multiple or missing linked agreement candidates stays uncertain, so payment authorization and new supplier reports remain blocked. Finished unreliable or uncertain reviews are visible even without discrepancy flags. Backend regression passed 317 tests, including all EV01-EV12 selectors. Both affected Chrome modes passed. Shared-code review is pending. Research row/page attribution and structured OCR reconciliation remain Stream B work.

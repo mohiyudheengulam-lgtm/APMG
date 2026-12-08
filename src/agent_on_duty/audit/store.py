@@ -8,21 +8,25 @@
 """
 
 import json
+import os
+import re
 import sqlite3
+import tempfile
 import uuid
 from contextlib import closing
 from dataclasses import asdict
 from datetime import datetime, timezone
 from decimal import Decimal
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from agent_on_duty.agent.react import MAX_STEPS, MODEL, RUN_OPTIONS, THINK, AgentRun, RunStatus
 from agent_on_duty.audit import workflow
+from agent_on_duty.evidence import EvidenceVerdict, read_verdict
 from agent_on_duty.paths import RESULTS
-from agent_on_duty.schemas import Decision, ManagerDecision, ReviewState
+from agent_on_duty.schemas import Decision, ManagerDecision, Recommendation, ReviewState
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS verifications (
@@ -158,8 +162,13 @@ WORKFLOW_EVENT_COLUMNS = """
     PRIMARY KEY (action_id, attempt)
 """
 
+AUDIT_SYNC_SCHEMA = """CREATE TABLE IF NOT EXISTS decision_audit_sync_pending (
+  verification_id TEXT PRIMARY KEY REFERENCES decisions(verification_id)
+)"""
+
 WORKFLOW_SCHEMA = """
 BEGIN IMMEDIATE;
+""" + AUDIT_SYNC_SCHEMA + """;
 CREATE TABLE IF NOT EXISTS workflow_signoffs (
     verification_id TEXT NOT NULL PRIMARY KEY REFERENCES decisions(verification_id),
     role TEXT NOT NULL CHECK (role = 'manager')
@@ -474,29 +483,242 @@ DECISION_ACTIONS = {
 }
 
 
+DatabaseKind = Literal["workstation", "benchmark"]
+WORKSTATION = "workstation"
+BENCHMARK = "benchmark"
+_DATABASE_IDS = {WORKSTATION: 0x414F4457, BENCHMARK: 0x414F4442}  # AODW, AODB
+_CORE_COLUMNS = {
+    "verifications": {"id", "package_id", "path", "created_at", "run_status", "recommendation",
+                      "recommendation_json", "review_state", "audit_path"},
+    "decisions": {"verification_id", "decision", "reviewer", "timestamp", "override_reason"},
+}
+_WORKFLOW_TABLES = {
+    "actions", "workflow_signoffs", "workflow_events", "payment_ledger", "payment_confirmations",
+    "decision_audit_sync_pending", "report_versions", "report_approvals", "report_revision_requests",
+    "report_revision_proposals", "supplier_communications",
+}
+
+
+class DatabaseIdentityError(ValueError):
+    """The database cannot safely be used for the requested purpose."""
+
+
+def benchmark_directory(root: Path, tag: str) -> Path:
+    if (not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", tag) or tag.startswith(".")
+            or tag.casefold() == "app" or tag.endswith(".") or PureWindowsPath(tag).is_reserved()):
+        raise DatabaseIdentityError("Invalid or reserved benchmark tag.")
+    root = root.resolve()
+    directory = root / tag
+    if directory.exists() and not directory.is_dir():
+        raise DatabaseIdentityError("Benchmark tag collides with an existing file.")
+    if root.is_dir() and any(
+        item.name.casefold() == tag.casefold() and item.name != tag for item in root.iterdir()
+    ):
+        raise DatabaseIdentityError("Benchmark tag collides with an existing tag.")
+    artifacts = ("aod.sqlite", "manifest.json", "audit", "summary.json", "summary.md", "runs.csv",
+                 "ocr.json", "ocr_sensitivity.json")
+    if directory.resolve() != directory or any(
+        (directory / name).resolve() != directory / name for name in artifacts
+    ):
+        raise DatabaseIdentityError("Benchmark location contains a path alias.")
+    db = directory / "aod.sqlite"
+    if db.exists() and database_kind(db, allow_legacy=True) != BENCHMARK:
+        raise DatabaseIdentityError("Benchmark location contains a workstation database.")
+    return directory
+
+
+def benchmark_directories(root: Path):
+    if not root.is_dir():
+        return
+    for candidate in sorted(root.iterdir()):
+        try:
+            directory = benchmark_directory(root, candidate.name)
+        except (DatabaseIdentityError, OSError, sqlite3.Error):
+            continue
+        if directory.is_dir():
+            yield directory
+
+
+def _database_path(path: Path) -> Path:
+    db = path.resolve()
+    if db != Path(os.path.abspath(path)):
+        raise DatabaseIdentityError("Audit database location contains a path alias.")
+    return db
+
+
+def _check_location(db: Path, kind: DatabaseKind) -> None:
+    canonical = RESULTS.resolve() / "app" / "aod.sqlite"
+    if kind == WORKSTATION:
+        if db != canonical or (db.parent / "manifest.json").exists():
+            raise DatabaseIdentityError("Workstation database location conflicts with its identity.")
+    elif db == canonical or db.parent.name.casefold() == "app":
+        raise DatabaseIdentityError("Benchmark database conflicts with the reserved workstation location.")
+
+
+def _open_database(db: Path, mode: str) -> sqlite3.Connection:
+    con = sqlite3.connect(f"{db.as_uri()}?mode={mode}", uri=True)
+    con.row_factory = sqlite3.Row
+    return con
+
+
+def _legacy_provenance(con, db: Path, has_workflow: bool) -> DatabaseKind:
+    sources = set()
+    for (verification_id,) in con.execute("SELECT id FROM verifications"):
+        if not isinstance(verification_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", verification_id):
+            continue
+        path = db.parent / "audit" / f"{verification_id}.json"
+        if path.resolve() != path:
+            continue
+        try:
+            trace = json.loads(path.read_bytes())
+        except (OSError, UnicodeError, ValueError):
+            continue
+        if not isinstance(trace, dict) or trace.get("verification_id") != verification_id:
+            continue
+        if trace.get("tag") or trace.get("run") is not None:
+            sources.add(BENCHMARK)
+        if trace.get("source") == "app":
+            sources.add(WORKSTATION)
+    manifest_path = db.parent / "manifest.json"
+    if manifest_path.exists():
+        if manifest_path.resolve() != manifest_path:
+            raise DatabaseIdentityError("Legacy benchmark manifest contains a path alias.")
+        try:
+            manifest = json.loads(manifest_path.read_bytes())
+        except (OSError, UnicodeError, ValueError) as exc:
+            raise DatabaseIdentityError("Invalid legacy benchmark manifest.") from exc
+        if (not isinstance(manifest, dict) or not isinstance(manifest.get("packages"), list)
+                or not isinstance(manifest.get("paths"), list) or not isinstance(manifest.get("model"), str)):
+            raise DatabaseIdentityError("Invalid legacy benchmark manifest.")
+        sources.add(BENCHMARK)
+    if sources == {WORKSTATION}:
+        return WORKSTATION
+    if sources == {BENCHMARK} and not has_workflow and manifest_path.is_file():
+        return BENCHMARK
+    raise DatabaseIdentityError("Unknown or conflicting legacy database identity.")
+
+
+def _identify(con, db: Path, *, allow_legacy: bool = False) -> DatabaseKind:
+    marker = con.execute("PRAGMA application_id").fetchone()[0]
+    tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    columns = {table: {row["name"] for row in con.execute(f"PRAGMA table_info({table})")} for table in _CORE_COLUMNS}
+    if any(not expected <= columns[table] for table, expected in _CORE_COLUMNS.items()):
+        raise DatabaseIdentityError("Unknown audit database schema.")
+    has_workflow = bool(_WORKFLOW_TABLES & tables) or "workflow_status" in columns["verifications"]
+    if marker == _DATABASE_IDS[WORKSTATION]:
+        kind = WORKSTATION
+    elif marker == _DATABASE_IDS[BENCHMARK]:
+        kind = BENCHMARK
+    elif marker == 0 and allow_legacy:
+        kind = _legacy_provenance(con, db, has_workflow)
+    else:
+        raise DatabaseIdentityError("Unknown or uninitialized database identity.")
+    if kind == BENCHMARK and has_workflow:
+        raise DatabaseIdentityError("Benchmark database contains conflicting workflow storage.")
+    _check_location(db, kind)
+    return kind
+
+
+def database_kind(db_path: Path, *, allow_legacy: bool = False) -> DatabaseKind:
+    db = _database_path(db_path)
+    if not db.is_file():
+        raise DatabaseIdentityError("Audit database does not exist.")
+    try:
+        with closing(_open_database(db, "ro")) as con:
+            return _identify(con, db, allow_legacy=allow_legacy)
+    except sqlite3.DatabaseError as exc:
+        if getattr(exc, "sqlite_errorcode", None) in (sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT):
+            raise DatabaseIdentityError("Audit database is not a readable SQLite store.") from exc
+        raise
+
+
 def is_workstation_db(db_path: Path) -> bool:
-    db_path = db_path.resolve()
-    # Benchmarks write a manifest before opening their database, including if tagged "app".
-    return db_path == (RESULTS / "app" / "aod.sqlite").resolve() and not (
-        db_path.parent / "manifest.json"
-    ).exists()
+    try:
+        return database_kind(db_path) == WORKSTATION
+    except (DatabaseIdentityError, sqlite3.Error):
+        return False
+
+
+def _execute_schema(con, schema: str) -> None:
+    # Execute SQLite trigger definitions without executescript's implicit commit.
+    statement = ""
+    for line in schema.splitlines(keepends=True):
+        statement += line
+        if sqlite3.complete_statement(statement):
+            con.execute(statement)
+            statement = ""
+
+
+def initialize_database(db_path: Path, kind: DatabaseKind) -> None:
+    """Explicitly create a store or mark a legacy store with verified provenance."""
+    db = _database_path(db_path)
+    if kind not in _DATABASE_IDS:
+        raise DatabaseIdentityError("Unknown requested database identity.")
+    _check_location(db, kind)
+    fresh = not db.exists()
+    if fresh:
+        db.parent.mkdir(parents=True, exist_ok=True)
+    with closing(_open_database(db, "rwc" if fresh else "rw")) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        objects = con.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+        marker = con.execute("PRAGMA application_id").fetchone()[0]
+        if fresh and not objects and marker == 0:
+            _execute_schema(con, SCHEMA)
+        elif _identify(con, db, allow_legacy=True) != kind:
+            raise DatabaseIdentityError("Database identity does not match the requested purpose.")
+        if marker == 0:
+            con.execute(f"PRAGMA application_id = {_DATABASE_IDS[kind]}")
+    if kind == WORKSTATION:
+        with closing(connect(db)):
+            pass
 
 
 def connect(db_path: Path) -> sqlite3.Connection:
-    db_path = db_path.resolve()
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(db_path)
+    """Open and upgrade a previously identified workstation database."""
+    db = _database_path(db_path)
+    if not db.is_file():
+        raise DatabaseIdentityError("Audit database has not been initialized.")
+    con = _open_database(db, "rw")
     try:
-        con.row_factory = sqlite3.Row
-        con.executescript(SCHEMA)
-        if is_workstation_db(db_path):
-            needs_workflow_migration = not workflow.installed(con)
-            if needs_workflow_migration:
-                con.executescript(ACTION_SCHEMA)
-            _upgrade_workflow_event_roles(con)
-            if needs_workflow_migration:
-                con.executescript(WORKFLOW_SCHEMA)
-                workflow.migrate(con)
+        if _identify(con, db) != WORKSTATION:
+            raise DatabaseIdentityError("Workflow requires an identified workstation database.")
+        needs_workflow_migration = not workflow.installed(con)
+        if needs_workflow_migration:
+            con.executescript(ACTION_SCHEMA)
+        _upgrade_workflow_event_roles(con)
+        if needs_workflow_migration:
+            con.executescript(WORKFLOW_SCHEMA)
+            workflow.migrate(con)
+        else:
+            workflow.upgrade_decision_policy(con)
+            if con.execute("SELECT 1 FROM sqlite_master WHERE name = 'decision_audit_sync_pending'").fetchone() is None:
+                con.execute(AUDIT_SYNC_SCHEMA)
+        _ensure_evidence_column(con)
+    except Exception:
+        con.close()
+        raise
+    return con
+
+
+def _ensure_evidence_column(con):
+    def installed():
+        return any(row["name"] == "evidence_verdict" for row in con.execute("PRAGMA table_info(verifications)"))
+    if not installed():
+        with con:
+            con.execute("BEGIN IMMEDIATE")
+            if not installed():
+                con.execute("ALTER TABLE verifications ADD COLUMN evidence_verdict TEXT")
+
+
+def _read_database(db_path: Path, kind: DatabaseKind | None) -> sqlite3.Connection:
+    db = _database_path(db_path)
+    if not db.is_file():
+        raise DatabaseIdentityError("Audit database does not exist.")
+    con = _open_database(db, "ro")
+    try:
+        actual_kind = _identify(con, db, allow_legacy=True)
+        if kind is not None and actual_kind != kind:
+            raise DatabaseIdentityError("Database identity does not match the requested purpose.")
     except Exception:
         con.close()
         raise
@@ -619,24 +841,39 @@ def audit_record(run: AgentRun, verification_id: str) -> dict:
 class RecommendationWriter:
     """Handed to the verification pipeline. Can only create PENDING_REVIEW entries."""
 
-    def __init__(self, db_path: Path, audit_dir: Path):
-        self.db_path, self.audit_dir = db_path, audit_dir
+    def __init__(self, db_path: Path, audit_dir: Path, *, kind: DatabaseKind):
+        self.db_path, self.audit_dir, self.kind = db_path, audit_dir, kind
 
-    def save(self, run: AgentRun, extra: dict | None = None) -> str:
-        vid = uuid.uuid4().hex[:12]
-        self.audit_dir.mkdir(parents=True, exist_ok=True)
-        audit_path = self.audit_dir / f"{vid}.json"
-        record = audit_record(run, vid) | (extra or {})
-        audit_path.write_text(json.dumps(record, indent=1, default=str))
-        with closing(connect(self.db_path)) as con, con:
+    def save(self, run: AgentRun, extra: dict | None = None, *, evidence: EvidenceVerdict | None = None) -> str:
+        db = _database_path(self.db_path)
+        if not db.is_file():
+            raise DatabaseIdentityError("Audit database has not been initialized.")
+        audit_dir = _database_path(self.audit_dir)
+        if audit_dir != db.parent / "audit":
+            raise DatabaseIdentityError("Audit directory must belong to the initialized database.")
+        open_writer = connect(db) if self.kind == WORKSTATION else _open_database(db, "rw")
+        with closing(open_writer) as con, con:
+            con.execute("BEGIN IMMEDIATE")
+            if _identify(con, db) != self.kind:
+                raise DatabaseIdentityError("Database identity does not match the recommendation writer.")
+            vid = uuid.uuid4().hex[:12]
+            audit_dir.mkdir(parents=True, exist_ok=True)
+            audit_path = audit_dir / f"{vid}.json"
+            record = audit_record(run, vid) | (extra or {})
+            if self.kind == WORKSTATION:
+                verdict = evidence if evidence is not None else read_verdict(None)
+                record["evidence_verdict"] = verdict.model_dump()
+            audit_path.write_text(json.dumps(record, indent=1, default=str))
             values = {
                 "id": vid, "package_id": run.package_id, "path": run.path, "created_at": _now(),
                 "run_status": run.status.value, "recommendation": record["recommendation"],
                 "recommendation_json": run.recommendation.model_dump_json() if run.recommendation else None,
                 "audit_path": str(audit_path),
             }
-            if is_workstation_db(self.db_path) and run.status == RunStatus.FINISHED and record["recommendation"]:
-                values["workflow_status"] = workflow.PENDING
+            if self.kind == WORKSTATION:
+                values["evidence_verdict"] = verdict.model_dump_json()
+                if run.status in workflow.REVIEWABLE_RUN_STATUSES:
+                    values["workflow_status"] = workflow.PENDING
             con.execute(
                 f"INSERT INTO verifications ({', '.join(values)}) VALUES ({', '.join('?' for _ in values)})",
                 tuple(values.values()),
@@ -658,6 +895,35 @@ def save_payment_confirmation(con, verification_id: str, confirmation: PaymentCo
                 (verification_id, confirmation.model_dump_json(), _now()))
 
 
+def saved_recommendation(payload, package_id, label):
+    """Read a complete recommendation and verify its saved identity and findings."""
+    try:
+        raw = json.loads(payload, parse_float=Decimal)
+        if not isinstance(raw, dict) or not isinstance(raw.get("findings"), list):
+            raise ValueError("stored recommendation has no findings list")
+        recommendation = Recommendation.model_validate(raw)
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise ValueError("invalid saved recommendation") from exc
+    if recommendation.package_id != package_id or recommendation.label != label:
+        raise ValueError("saved recommendation does not match the verification")
+    return recommendation
+
+
+EVIDENCE_BLOCKED = "Required evidence is unreliable or uncertain. Review the saved evidence."
+
+def evidence_is_reliable(row):
+    return read_verdict(row["evidence_verdict"]).status == "RELIABLE"
+
+
+def can_draft_rejection(row):
+    if not workflow.can_approve(row["run_status"], row["recommendation"]) or not evidence_is_reliable(row):
+        return False
+    try:
+        return bool(saved_recommendation(row["recommendation_json"], row["package_id"], row["recommendation"]).findings)
+    except ValueError:
+        return False
+
+
 def approve(db_path: Path, verification_id: str, decision: Decision, reviewer: str,
             override_reason: str | None = None, *, workflow_role: str | None = None,
             payment_confirmation: PaymentConfirmation | None = None) -> ManagerDecision:
@@ -674,28 +940,31 @@ def approve(db_path: Path, verification_id: str, decision: Decision, reviewer: s
         raise ValueError("reviewer identity is required")
     if decision == Decision.OVERRIDDEN and not (override_reason or "").strip():
         raise ValueError("an override needs a written reason")
-    workstation = is_workstation_db(db_path)
-    if (workstation or workflow_role is not None) and (workflow_role != "manager" or not workstation):
+    if workflow_role != "manager" or not is_workstation_db(db_path):
         raise ValueError("the workstation workflow requires a simulated manager")
-    if payment_confirmation is not None and (workflow_role != "manager" or decision != Decision.APPROVED):
+    if payment_confirmation is not None and decision != Decision.APPROVED:
         raise ValueError("payment confirmation requires a workstation approval")
     md = ManagerDecision(decision=decision, reviewer=reviewer, timestamp=datetime.now(timezone.utc),
                          override_reason=override_reason)
     with closing(connect(db_path)) as con, con:
-        if workflow_role is not None:
-            con.execute("BEGIN IMMEDIATE")
-        row = con.execute("SELECT audit_path, review_state, run_status, recommendation FROM verifications WHERE id = ?",
-                          (verification_id,)).fetchone()
+        con.execute("BEGIN IMMEDIATE")
+        row = con.execute("SELECT * FROM verifications WHERE id = ?", (verification_id,)).fetchone()
         if row is None:
             raise KeyError(verification_id)
         if row["review_state"] == ReviewState.REVIEWED:
             raise ValueError("already reviewed")
         # Managers must provide a reason when confirming a flagged verification (audit trail requirement)
         rec_label = row["recommendation"] or ""
-        if workflow_role is not None and (row["run_status"] != RunStatus.FINISHED or not rec_label):
-            raise ValueError("the workflow requires a successful verification with a recommendation")
-        if workstation:
-            workflow.require(con, verification_id, workflow.PENDING)
+        workflow.require(con, verification_id, workflow.PENDING)
+        if md.decision == Decision.APPROVED and not workflow.can_approve(row["run_status"], rec_label):
+            raise ValueError("approval requires a finished verification with a recommendation")
+        if row["run_status"] != RunStatus.FINISHED and not (override_reason or "").strip():
+            raise ValueError("a failed or step-limited verification requires a written reason")
+        if not evidence_is_reliable(row):
+            if md.decision == Decision.APPROVED:
+                raise ValueError(EVIDENCE_BLOCKED)
+            if not (override_reason or "").strip():
+                raise ValueError("A written reason is required when evidence is unreliable or uncertain.")
         is_flagged = rec_label and rec_label != "NO_DISCREPANCY"
         if decision == Decision.APPROVED and is_flagged and not (override_reason or "").strip():
             raise ValueError(
@@ -705,28 +974,79 @@ def approve(db_path: Path, verification_id: str, decision: Decision, reviewer: s
         con.execute("INSERT INTO decisions VALUES (?, ?, ?, ?, ?)",
                     (verification_id, md.decision.value, md.reviewer, md.timestamp.isoformat(), md.override_reason))
         con.execute("UPDATE verifications SET review_state = 'REVIEWED' WHERE id = ?", (verification_id,))
-        if workflow_role is not None:
-            con.execute("INSERT INTO workflow_signoffs VALUES (?, ?)", (verification_id, workflow_role))
-            if payment_confirmation is not None:
-                save_payment_confirmation(con, verification_id, payment_confirmation)
-            action_ids = [create_action(con, verification_id, kind) for kind in DECISION_ACTIONS[md.decision]]
-            workflow.record_event(
-                con, verification_id=verification_id, action_id=action_ids[0], event_type="DECISION_RECORDED",
-                actor=md.reviewer, role=workflow_role, timestamp=md.timestamp.isoformat(),
-                previous_status=workflow.PENDING, new_status=workflow.DECISION_STATUS[md.decision],
-                reason=(md.override_reason or "").strip() or f"Manager recorded {md.decision.value}",
-                operation_ref=f"decisions:{verification_id}",
-            )
-    audit_path = Path(row["audit_path"])
-    record = json.loads(audit_path.read_text())
-    record["review_state"] = ReviewState.REVIEWED.value
-    record["manager_decision"] = json.loads(md.model_dump_json())
-    audit_path.write_text(json.dumps(record, indent=1, default=str))
+        con.execute("INSERT INTO workflow_signoffs VALUES (?, ?)", (verification_id, workflow_role))
+        if payment_confirmation is not None:
+            save_payment_confirmation(con, verification_id, payment_confirmation)
+        con.execute("INSERT INTO decision_audit_sync_pending VALUES (?)", (verification_id,))
+        kinds = DECISION_ACTIONS[md.decision]
+        new_status = workflow.DECISION_STATUS[md.decision]
+        if md.decision == Decision.REJECTED and not can_draft_rejection(row):
+            kinds = ("BLOCK_PAYMENT",)
+            new_status = workflow.INTERNAL_REVIEW
+        action_ids = [create_action(con, verification_id, kind) for kind in kinds]
+        workflow.record_event(
+            con, verification_id=verification_id, action_id=action_ids[0], event_type="DECISION_RECORDED",
+            actor=md.reviewer, role=workflow_role, timestamp=md.timestamp.isoformat(),
+            previous_status=workflow.PENDING, new_status=new_status,
+            reason=(md.override_reason or "").strip() or f"Manager recorded {md.decision.value}",
+            operation_ref=f"decisions:{verification_id}",
+        )
+    repair_decision_audit(db_path, verification_id)
     return md
 
 
-def list_verifications(db_path: Path) -> list[dict]:
-    with connect(db_path) as con:
+AUDIT_SYNC_WARNING = (
+    "The decision is recorded in SQLite. Its audit JSON still needs synchronization. "
+    "Restore verified original audit evidence before retrying synchronization."
+)
+
+
+class InvalidAuditTrace(ValueError):
+    """The audit trace cannot safely receive a decision projection."""
+
+
+def _project_decision(path: Path, verification_id: str, decision: ManagerDecision) -> None:
+    record = json.loads(path.read_bytes())
+    if (not isinstance(record, dict) or record.get("verification_id") != verification_id
+            or not isinstance(record.get("steps"), list)):
+        raise InvalidAuditTrace("The audit trace does not match the verification.")
+    record["review_state"] = ReviewState.REVIEWED.value
+    record["manager_decision"] = json.loads(decision.model_dump_json())
+    content = json.dumps(record, indent=1, default=str)
+    with tempfile.TemporaryDirectory(dir=path.parent) as temp:
+        replacement = Path(temp) / path.name
+        replacement.write_text(content, encoding="utf-8")
+        os.replace(replacement, path)
+
+
+def repair_decision_audit(db_path: Path, verification_id: str) -> bool:
+    """Retry a pending JSON projection using the stored decision and original trace."""
+    if not is_workstation_db(db_path):
+        raise ValueError("Audit synchronization repair requires a workstation database.")
+    with closing(connect(db_path)) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        row = con.execute(
+            """SELECT v.audit_path, d.decision, d.reviewer, d.timestamp, d.override_reason
+               FROM decision_audit_sync_pending p
+               JOIN verifications v ON v.id = p.verification_id
+               JOIN decisions d ON d.verification_id = p.verification_id
+               WHERE p.verification_id = ?""",
+            (verification_id,),
+        ).fetchone()
+        if row is None:
+            return False
+        decision = ManagerDecision.model_validate({key: row[key] for key in
+                                                  ("decision", "reviewer", "timestamp", "override_reason")})
+        try:
+            _project_decision(Path(row["audit_path"]), verification_id, decision)
+        except (OSError, UnicodeError, json.JSONDecodeError, InvalidAuditTrace):
+            return False
+        con.execute("DELETE FROM decision_audit_sync_pending WHERE verification_id = ?", (verification_id,))
+        return True
+
+
+def list_verifications(db_path: Path, *, kind: DatabaseKind | None = None) -> list[dict]:
+    with closing(_read_database(db_path, kind)) as con:
         rows = con.execute(
             "SELECT v.*, d.decision, d.reviewer, d.timestamp AS decided_at, d.override_reason "
             "FROM verifications v LEFT JOIN decisions d ON d.verification_id = v.id ORDER BY v.created_at DESC"
@@ -734,9 +1054,9 @@ def list_verifications(db_path: Path) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-def decisions_without_signoff(db_path: Path) -> int:
+def decisions_without_signoff(db_path: Path, *, kind: DatabaseKind | None = None) -> int:
     """Criterion 5 governance check: REVIEWED entries lacking a decision, plus decisions without reviewer. Expected 0."""
-    with connect(db_path) as con:
+    with closing(_read_database(db_path, kind)) as con:
         return con.execute(
             "SELECT (SELECT count(*) FROM verifications v WHERE review_state = 'REVIEWED' "
             "        AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.verification_id = v.id))"

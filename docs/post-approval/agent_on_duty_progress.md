@@ -1,6 +1,6 @@
 # Agent on Duty --- Progress and evidence log
 
-**Updated:** 2026-12-07. **Current checkpoint:** A38 Stream A integrated validation passed locally. **A38:** IN_PROGRESS pending final PR readiness approval.
+**Updated:** 2026-12-08. **Current checkpoint:** A38 Batch 5B publication blockers resolved. **A38:** IN_PROGRESS pending Sara's review.
 
 ## Status summary
 
@@ -11,7 +11,7 @@
 | M3 | VERIFIED — approved report export and manual dispatch attestation tested end to end |
 | M4 | VERIFIED — persistent status and append-only history verified end to end |
 | M5 | DEFERRED |
-| M6 | OPEN — A36 deferred |
+| M6 | IN_PROGRESS — A36 deferred |
 
 ## Evidence already available (do not repeat without reason)
 
@@ -94,7 +94,7 @@ Individual implementation, testing, documentation and handover deadline: **15 De
 | A34 | VERIFIED — EV01–EV12 inputs, expected outcomes and procedures recorded |
 | A35 | VERIFIED — EV01–EV12, final backend regression and connected browser/demo passed |
 | A37 | VERIFIED — Section 5 architecture, local launch, evaluation and limitations documented |
-| A38 | IN_PROGRESS — Stream A integrated checks passed, final PR readiness approval pending |
+| A38 | IN_PROGRESS — Batch 4 local checks passed, Sara review and teammate coordination pending |
 | A27–A33, A36 | DEFERRED |
 
 A21–A26 are verified. Navya’s OCR merge gates review of the extraction series. Both Area 5 and Navya’s merges gate the integrated benchmark baseline and coordination of any future rebase. Recipient replacement, resending, dispute closure and authorization replacement await separate policy decisions.
@@ -122,7 +122,7 @@ Only mark VERIFIED after acceptance criteria in plan are met and evidence is rec
 
 **Status: VERIFIED. Next task: A02, pending Sara’s confirmation.** This entry supersedes the initial A01 OPEN status above. M1 remains open, and A02–A38 and M2–M6 retain their prior status. A01 meets the plan’s criteria through the recorded branch, HEAD, remote freshness and working-tree status below, compared against historical evidence E01–E06.
 
-- Repository root: G:/My Drive/Saroshka/subjects/APMG Project/APMG-development. Branch: fix/incomplete-verification. HEAD: 81c51df64cd10e04f84a58f0d36ba4d166831afd. Remote: origin (GitHub, mohiyudheengulam-lgtm/APMG). Upstream: origin/fix/incomplete-verification at 85f1c4a6e69f8f5c2f98e6232d65153cb2eeb5fd. Ahead/behind: 3/0 versus upstream and 3/26 versus origin/main.
+- Repository root: <original-checkout>. Branch: fix/incomplete-verification. HEAD: 81c51df64cd10e04f84a58f0d36ba4d166831afd. Remote: origin (GitHub, mohiyudheengulam-lgtm/APMG). Upstream: origin/fix/incomplete-verification at 85f1c4a6e69f8f5c2f98e6232d65153cb2eeb5fd. Ahead/behind: 3/0 versus upstream and 3/26 versus origin/main.
 - Working tree: four untracked files under docs/discrepancy_resolution/ (agent_on_duty_plan.md, agent_on_duty_progress.md, agent_on_duty_business_workflow.md and agent_on_duty_instructions.md). No tracked modifications, staged files or untracked application files. Keep the four local documents with the handover and confirm how to track them in A02.
 - Remote freshness: the initial fetch updated origin/main and discovered origin/area5-fixes-dec2. It exited 0 but automatic maintenance reported an existing packed-refs.lock and failed its pack-refs task. A second fetch with automatic maintenance disabled exited 0 without errors and confirmed the refs on 2026-12-03. Fetch updates the local record of GitHub branches without changing checked-out application files or pushing. The lock was left in place.
 - Compared with E01: branch and HEAD match. The upstream remains at 85f1c4a with three local commits ahead. Main advanced from fd437e9 to 7e8e9a91be6faf44eeb8f07bc2708a75d01def6c. Main-only commits increased from 24 to 26. The two additions, 9f6b0c8 and 7e8e9a9, added and then removed docs/sara_post_approval_prompt.md, leaving no net tracked file changes between the two main snapshots. E05 remains historical specification evidence. E02’s 38 passing tests in 140.06 seconds remain the December 1 result. No tests were run in A01.
@@ -258,8 +258,8 @@ Read the four project docs with Get-Content and checked the working branch and H
 
 ## 2026-12-06 — A05 local feature branch and baseline
 
-- **Preflight:** Read all four project documents and reused the prior audit. `git rev-parse --show-toplevel` resolved to `G:/My Drive/Saroshka/subjects/APMG Project/APMG-development`. `git branch --show-current`, `git rev-parse HEAD` and `git show-ref --hash --verify refs/heads/fix/incomplete-verification` confirmed the starting branch and its HEAD at `81c51df64cd10e04f84a58f0d36ba4d166831afd`. `git --no-optional-locks status --porcelain=v1 -uall` showed only the four untracked project Markdown files with no staged or tracked changes. Verified the pinned commit with `git rev-parse --verify "<SHA>^{commit}"`, checked all three preserved commits with `git merge-base --is-ancestor`, checked known local and remote-tracking refs with `git for-each-ref`, and used `git ls-tree` to check both documentation destinations. No branch name conflict or path collision was found. Remote refs were checked locally without fetching.
-- **Backup:** Used `Copy-Item` and `Get-FileHash -Algorithm SHA256` for the four project docs. Backup folder: `C:\Users\saray\AppData\Local\Temp\APMG-A05-docs-b39301cef0e24447aa2f6a0d130afab4`. The following hashes matched on the originals and backups before the switch and on all four worktree files immediately after it, before this progress update.
+- **Preflight:** Read all four project documents and reused the prior audit. `git rev-parse --show-toplevel` resolved to `<original-checkout>`. `git branch --show-current`, `git rev-parse HEAD` and `git show-ref --hash --verify refs/heads/fix/incomplete-verification` confirmed the starting branch and its HEAD at `81c51df64cd10e04f84a58f0d36ba4d166831afd`. `git --no-optional-locks status --porcelain=v1 -uall` showed only the four untracked project Markdown files with no staged or tracked changes. Verified the pinned commit with `git rev-parse --verify "<SHA>^{commit}"`, checked all three preserved commits with `git merge-base --is-ancestor`, checked known local and remote-tracking refs with `git for-each-ref`, and used `git ls-tree` to check both documentation destinations. No branch name conflict or path collision was found. Remote refs were checked locally without fetching.
+- **Backup:** Used `Copy-Item` and `Get-FileHash -Algorithm SHA256` for the four project docs. Backup folder: `%TEMP%\APMG-A05-docs-b39301cef0e24447aa2f6a0d130afab4`. The following hashes matched on the originals and backups before the switch and on all four worktree files immediately after it, before this progress update.
 
 | File | SHA-256 |
 | --- | --- |
@@ -390,7 +390,7 @@ Preflight used `git branch --show-current`, `git rev-parse HEAD '@{upstream}' fi
 
 **A15 VERIFIED.**
 
-- `audit/reports.py` wraps and paginates text with the embedded PyMuPDF font. Every page includes the report reference, version, page number and distribution warning. The PDF omits volatile timestamps and a generated document ID. The five-page synthetic draft is `%TEMP%/pytest-of-saray/pytest-63/test_a15_automatic_pdf_fidelit0/app/reports/DR-ada885df87ac95a089fa4f35c1e046d4-v1.pdf` with SHA-256 `5a157b2ac7a663ea1c7643b8a42bff8a9f7a17aaa18238dded490a8bf3cca617`. Its sample quantity finding preserves item Łódź 001, expected 0.0000, actual 99.123456789012345678901234567890, impact 0.00 and both stored citations. The test re-rendered identical bytes and read the complete text across pages. A separate `.\.venv\Scripts\python.exe -B -` probe reopened the synthetic SQLite database read-only and independently reproduced the saved PDF bytes and hash.
+- `audit/reports.py` wraps and paginates text with the embedded PyMuPDF font. Every page includes the report reference, version, page number and distribution warning. The PDF omits volatile timestamps and a generated document ID. The five-page synthetic draft is `%TEMP%/pytest-of-<user>/pytest-63/test_a15_automatic_pdf_fidelit0/app/reports/DR-ada885df87ac95a089fa4f35c1e046d4-v1.pdf` with SHA-256 `5a157b2ac7a663ea1c7643b8a42bff8a9f7a17aaa18238dded490a8bf3cca617`. Its sample quantity finding preserves item Łódź 001, expected 0.0000, actual 99.123456789012345678901234567890, impact 0.00 and both stored citations. The test re-rendered identical bytes and read the complete text across pages. A separate `.\.venv\Scripts\python.exe -B -` probe reopened the synthetic SQLite database read-only and independently reproduced the saved PDF bytes and hash.
 - `audit/store.py` adds workstation-only immutable `report_versions` metadata and protects recommendation fields linked to a draft intent. `audit/actions.py` executes a pending draft after committing the payment block attempt. A report failure preserves the rejection and block. The report version, action outcome and event commit together. Historical decisions acquire zero implicit actions or reports.
 - The generator stages a complete file and atomically publishes it to a stable `reports/DR-<stable ID>-v1.pdf` path. A named manager can retry a failed or interrupted action. When SQLite rolls back after publication, the retry reuses the already published file only after the new render's expected SHA-256 matches it. Concurrent attempts converge on one version and artifact. A completed action verifies the recorded file and hash. Conflicts and corruption surface for local review. A database or event failure remains visible to the caller.
 - `api.py` exposes the recorded draft state, safe errors and guarded retry through the existing endpoints. `web/src/components/decision.tsx` drops the obsolete pending-service text. Prior tests in `tests/test_post_decision_actions.py` and `tests/test_workflow_api.py` now expect DONE following successful rejection execution. The tests still verify that the decision records PENDING intents before the runner and that an unauthorized or mislinked request cannot execute them.
@@ -690,3 +690,93 @@ Created a separate worktree for `feature/sara/post-approval-integration` after c
 One full regression on the merge plus the unstaged focused synthetic test passed **257 tests in 165.09 s**, with one existing Starlette warning. It covered EV01–EV12, the calculator-to-report and OCR audit persistence test, and benchmark API/write and schema isolation. Frontend lint, TypeScript, fresh locked static build and all six durable Chrome checkpoints passed. No application fixes were needed. The [evaluation record](agent_on_duty_evaluation.md#a38-stream-a--integrated-validation-2026-12-07) records commands, environment and evidence separately from the individual candidate results. The [handover](agent_on_duty_handover.md) includes the updated draft PR description.
 
 The focused test and three shared documentation updates remain unstaged in the integration worktree. No external email, live comparative benchmark, push or PR creation occurred. A38 remains IN_PROGRESS pending final PR readiness approval. Operational treatment of finished runs with OCR warnings remains a policy question, and the separate integrated benchmark is still unrun.
+
+## 2026-12-07 — A38 integrated candidate publication and PR submission
+
+A38 remains IN_PROGRESS. Published the exact integrated candidate `8c73132096789ede725bcb2b987dc1a22e244993` on `origin/feature/sara/post-approval-integration` with a normal push and upstream tracking. Remote main matched validated base `92341f2c31bbc9ee8fb9c36cd3e95a9781b6ccb1`. The 36-path PR diff passed the targeted scope, artifact, credential and whitespace checks.
+
+[PR #10](https://github.com/mohiyudheengulam-lgtm/APMG/pull/10) is open and ready for review, targeting main with the exact candidate and base verified. Team review was requested in the PR description. Final approval remains pending. OCR-warning handling was open at publication. Batch 4B later implemented the policy. The live comparative benchmark remains unrun. Reused the individual and integrated validation evidence. This progress entry is local and unstaged.
+
+## 2026-12-07 — A38 review remediation, Batch 1
+
+A38 and M6 are **IN_PROGRESS**. The requested temporary worktree started on branch feature/sara/post-approval-integration at 8c73132096789ede725bcb2b987dc1a22e244993. The only starting change was the unstaged PR publication entry above. Batch 1 is local remediation for Issues 1, 2 and 4.
+
+- **Issue 1.** The baseline synthetic workflow API test reproduced HTTP 503 after the decision committed, with the authorization still pending. The JSON projection ran after SQLite commit inside approve() and failed before the action runner was called. audit/store.py now records a pending projection in the original decision transaction. repair_decision_audit() projects the authoritative decision onto the matching original trace and atomically replaces the JSON. File and parse errors leave a marker in SQLite and allow the existing action runner to continue. api.py exposes the marker in decision/action responses and workflow detail. Invalid or mismatched audit JSON leaves the verification and persisted outcomes accessible.
+- **Issue 2.** Executing the baseline _validate_label() against synthetic items 10/20, MSA §4.2 and Part #12: Type A; Revision 2 rejected all three. audit/reports.py now accepts the requested punctuation in display labels. Draft and revision generation continue to use generated artifact coordinates with independent path, glyph, version and hash checks.
+- **Issue 4.** Inspection of the baseline submit() showed the catch branch called onDone() after any successful workflow reload. On Approvals this navigated away even if the decision failed. decision.tsx now checks the persisted decision after an uncertain response, shows a distinct recovery notice when the saved fields match, and keeps genuine request errors visible. api.ts preserves HTTP status in ApiError. The Approvals page preserves feedback even if its polling later removes the form. Verification detail displays the durable synchronization warning through the same component.
+
+The focused workflow API, action persistence, discrepancy report and revision tests cover damage and repair, committed outcomes, rollback, idempotency, rendering and recovery safeguards. The Chrome harness has a focused decision mode for navigation, error display, durable warnings and interrupted responses. The business workflow and architecture describe safe repair and display validation.
+
+The final focused backend run passed 117 cases with one existing Starlette TestClient/httpx deprecation warning in 130.17 s, exit 0. The final rerun included UTF-8 evidence restoration. Frontend lint, TypeScript and the static export each exited 0. The final Chrome decision run passed all five checkpoints, exit 0, including both HTTP errors, lost-response recovery with one POST, and the warning after navigation and reload. Windows, tool versions, intermediate failures and the browser fixture record are in the evaluation entry.
+
+~~~powershell
+$py = '<original-checkout>/.venv/Scripts/python.exe'
+$env:PYTHONPATH = 'src'
+& $py -B -m pytest -p no:cacheprovider -q tests/test_workflow_api.py tests/test_post_decision_actions.py tests/test_discrepancy_reports.py tests/test_report_revisions.py tests/test_report_approval.py tests/test_workflow_status.py
+Set-Location web
+npm.cmd run lint
+.\node_modules\.bin\tsc.cmd --noEmit --incremental false
+$env:AOD_EXPORT = '1'
+npm.cmd run build -- --webpack
+Set-Location ..
+# Start the server and check it in separate terminals using the same fresh $run.
+& $py -B scripts/post_approval_demo/serve.py --run-dir $run --web-out web/out --decision-checks
+node scripts/post_approval_demo/check.mjs $run --decision-checks
+~~~
+
+Reassess EV01, EV02, EV04, EV06 and EV09–EV12 against these changes in the final acceptance batch. The [Batch 1 evaluation record](agent_on_duty_evaluation.md#a38-review-remediation--batch-1) contains targeted commands and results. The historical individual, integrated and teammate runs remain separate evidence. Next task is Batch 2, pending Sara's confirmation.
+
+## 2026-12-07 — A38 review remediation, Batch 2
+
+A38 and M6 remain **IN_PROGRESS**. Work continued in the temporary integration worktree on feature/sara/post-approval-integration at 8c73132096789ede725bcb2b987dc1a22e244993 with the 15 unstaged Batch 1 files and publication entry preserved. This batch covers Issues 3 and 5.
+
+- **Issue 3.** Previously, the decision gate required a finished run for every financial decision. Saved failed or step-limited runs now permit a named manager to reject or override with a written reason. Approval is blocked at the decision gate and the authorization runner rechecks eligibility. Incomplete runs can record safe block or hold outcomes and recover those actions through the existing manager retry.
+- **Issue 5.** Previously, rejection always created a report intent, even for an empty recommendation. The store now creates a report intent only when a finished run has a matching, schema-valid saved recommendation with findings. Otherwise, a rejection records a block intent and enters INTERNAL_REVIEW while preserving REJECTED. The shared PDF renderer rejects empty initial drafts and revisions.
+- **Migration and UI.** The workstation upgrade makes undecided incomplete records reviewable and updates the guarded decision transitions without rewriting decisions or events. It ensures the Batch 1 audit warning table exists when opening an older workstation. The API publishes eligibility and planned report behavior. Approvals and verification detail show only applicable choices and require a reason on incomplete runs.
+
+Both policy issues passed the targeted checks. The final backend run passed 161 tests in 131.72 s with one existing Starlette warning, exit 0. Lint, TypeScript, static export, four policy Chrome checkpoints and five Batch 1 Chrome checkpoints each exited 0.
+
+The [Batch 2 evaluation record](agent_on_duty_evaluation.md#a38-review-remediation--batch-2) records exact commands and focused outcomes. Reassess EV03, EV04, EV05, EV09, EV10 and EV12 in final acceptance. The finished-run OCR warning policy was still open in Batch 2 and was later addressed in Batch 4B. Next task is Batch 3, pending Sara's confirmation.
+
+## 2026-12-07 — A38 review remediation, Batch 3
+
+A38 and M6 remain **IN_PROGRESS**. Work continued on feature/sara/post-approval-integration at 8c73132096789ede725bcb2b987dc1a22e244993 with the 21 unstaged changes and publication entry from earlier batches preserved. Batch 3 covers Issue 6 only.
+
+- The previous store inferred authorization from the resolved database path and a neighboring manifest. The common store now persists identity in SQLite, validates both identity and location before workflow access and guards writes through the actual opened database connection.
+- New stores declare purpose during initialization. Legacy classification requires positive evidence and refuses ambiguous or conflicting files before writing. The benchmark path checks reserve app regardless of case, reject aliases and collisions and prevent a populated benchmark without its original manifest from being resumed under a new tag.
+- Verification, report, history and OCR records are preserved. Benchmarks retain the existing verification and evaluation behavior for valid stores. Benchmark readers are read-only and the benchmark writer creates no workflow schema.
+- The API, Streamlit workstation, runner, evaluator and OCR sensitivity tool share the revised store contract. Coordinate those interfaces with the workstation, benchmark and OCR owners before merging. See the [architecture coordination note](agent_on_duty_architecture.md#55-evidence-integration-and-limitations) and the [Batch 3 evaluation](agent_on_duty_evaluation.md#a38-review-remediation--batch-3).
+
+The final targeted backend run passed 194 cases in 132.55 s with one existing Starlette warning, exit 0. The focused Chrome run passed four checkpoints, exit 0. Legacy stores with insufficient provenance remain blocked until trusted evidence is recovered. Final status was 29 modified files and one new test file, all unstaged.
+
+Next task is Batch 4, pending Sara's confirmation.
+
+## 2026-12-07 — A38 review remediation, Batch 4
+
+A38 and M6 remain **IN_PROGRESS**. Validated the worktree on feature/sara/post-approval-integration at 8c73132096789ede725bcb2b987dc1a22e244993 with the 29 modified files and the new identity test from the earlier batches. The full regression passed **294 tests in 164.02 s**, exit 0, with one pre-existing Starlette warning. EV01–EV12 matched 25 selectors and 44 distinct passed cases. Calculator/OCR persistence, legacy migration and benchmark isolation passed with disposable data.
+
+Fresh offline lockfile installation, lint, TypeScript and static export each exited 0. The original Chrome lifecycle passed six checkpoints, and the decision and policy suites passed five and four checkpoints, respectively. All three browser runs exited 0. The read-only artifact audit passed, and the reset guard refused to reuse the existing fixture without changing its database.
+
+No application fixes were needed. The [evaluation record](agent_on_duty_evaluation.md#a38-review-remediation--batch-4-final-integration-validation) records commands, logs, limits and the A01–A38 reassessment. The workflow, architecture and [handover](agent_on_duty_handover.md#how-to-demo-in-5-minutes) include the five-minute demonstration, scope and shared-code coordination. At this historical checkpoint, finished-run OCR warning policy was open. Batch 4B superseded that policy. Next step is Sara's review and teammate coordination before any separately authorized publication.
+
+## 2026-12-07 — A38 Batch 4B evidence reliability enforcement
+
+A38 and M6 remain **IN_PROGRESS**. Work continued on feature/sara/post-approval-integration at 8c73132096789ede725bcb2b987dc1a22e244993 with the 30 modified files and existing untracked test preserved.
+
+- Added a workstation-only SQLite evidence verdict, with reason codes and document/page references. Manager decision, pending execution, payment confirmation, retry and new supplier report generation use the saved verdict. Legacy missing verdicts are uncertain. Existing decisions, ledger rows, report bytes and events retain their original meaning.
+- Adapted Stream B 378010c assisted completeness and missing-record fallback, c19d890 physical row/surcharge pages and 81c51df Path B citation display. Retained the integrated OCR metadata and separate workstation indexing. Research row/page attribution and structured OCR provenance remain incomplete, so the policy blocks cases that cannot be reconciled.
+- Added decision, migration, OCR and citation cases to the focused tests. The browser harness now covers a finished but unreliable verification, its visible evidence reason and the persistent internal-review outcome. The workflow, architecture and handover document the new behavior.
+
+Exact commands and evidence are in the [Batch 4B evaluation](agent_on_duty_evaluation.md#a38-review-remediation--batch-4b-evidence-reliability). Shared extraction, calculator, retrieval and workstation coordination is pending. No live benchmark or publication was performed. Next step is Sara's review.
+
+Batch 4B validation concluded on 2026-12-08. The broader focused run passed 192 cases and identified one fallback diagnostic gap. After correcting that gap, all 17 evidence and fallback retest cases passed, exit 0. Lint, TypeScript, static export and all five Chrome policy checkpoints passed. The index remains unchanged.
+
+## 2026-12-08 - A38 Batch 4C final integration regression
+
+A38 and M6 remain **IN_PROGRESS**. The full regression passed 310 tests in 200.74 s, exit 0, with one existing Starlette warning. EV01-EV12 matched 25 selectors and 44 distinct passed cases. All 16 evidence reliability cases passed, including the assisted fallback warning. Calculator/OCR compatibility, legacy migration and benchmark isolation passed with disposable fixtures. Current lint, TypeScript, static export and all 16 Chrome checkpoints passed. The first Chrome attempt timed out before assertions and the restarted modes all passed.
+
+No application fixes were needed. The [evaluation](agent_on_duty_evaluation.md#a38-batch-4c-final-integration-regression) records commands, limits and affected acceptance verdicts. Shared-code review and remaining Stream B provenance work are documented. Batch 5 did not begin.
+
+## 2026-12-08 - A38 Batch 5B publication blockers
+
+Required contract ambiguity now keeps the evidence verdict uncertain through the existing decision and report gates. The default Approvals list includes unflagged uncertain and unreliable cases. The docs use portable path placeholders and identify superseded OCR policy statements as historical. The focused run passed 58 tests, the single full run passed 317, and both affected Chrome modes passed all 10 checkpoints. A38 and M6 remain IN_PROGRESS. Send the candidate for coordinated review only after Sara authorizes publication.

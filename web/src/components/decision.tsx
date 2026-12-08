@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { when } from "@/lib/format";
-import { api, useApi, workflowLabels } from "@/lib/api";
+import { api, ApiError, useApi, workflowLabels } from "@/lib/api";
 import { ReportReview } from "./report-review";
 import { useWorkflowRole } from "./shell";
 
@@ -12,6 +12,25 @@ const choices = {
   OVERRIDDEN: "Override — hold for internal review",
 } as const;
 type Decision = keyof typeof choices;
+
+const evidenceReasons: Record<string, string> = {
+  EVIDENCE_VERDICT_MISSING: "No evidence assessment is available.",
+  RECOMMENDATION_MISSING: "The verification has no recommendation.",
+  REQUIRED_RECORD_MISSING: "A required record is missing, ambiguous or incomplete.",
+  REQUIRED_SUBMISSION_UNVERIFIED: "The submitted document does not match the assessed record.",
+  EXTRACTION_CHECK_FAILED: "A document extraction check failed.",
+  OCR_METADATA_MISSING: "OCR metadata is missing.",
+  NONCRITICAL_OCR_LOSS: "OCR loss is outside the evidence used for this decision.",
+  REQUIRED_OCR_LOSS: "OCR could not read required evidence.",
+  OCR_RELEVANCE_UNCERTAIN: "The unread page may contain required evidence.",
+  OCR_STRUCTURED_VALUES_UNVERIFIED: "OCR text could not be reconciled with structured document values.",
+  OCR_STATUS_UNKNOWN: "The page OCR outcome is unknown.",
+  REQUIRED_PAGE_EVIDENCE_MISSING: "The required document has no readable page evidence.",
+  FINDING_SUPPORT_UNVERIFIED: "A finding citation could not be verified.",
+  CLAUSE_SUPPORT_UNVERIFIED: "A contract citation could not be verified.",
+  REQUIRED_CONTRACT_AMBIGUOUS: "More than one linked agreement may apply to the surcharge.",
+  REQUIRED_CONTRACT_UNVERIFIED: "The applicable surcharge evidence could not be verified.",
+};
 
 const actionNames: Record<string, string> = {
   AUTHORIZE_PAYMENT: "Local payment authorization",
@@ -27,12 +46,16 @@ type Event = {
   reason: string | null; error: string | null;
 };
 type Workflow = {
+  audit_sync_warning: string | null;
   status: string | null;
   report: { revision_pending: boolean; eligible: boolean; export: object | null; recipient: object | null } | null;
   decision: Decision | null; reviewer: string | null; reason: string | null; flagged: boolean;
-  decision_eligible: boolean; needs_confirmation: boolean; actions: Outcome[];
+  evidence_verdict: { status: "RELIABLE" | "UNCERTAIN" | "UNRELIABLE";
+    reasons: { code: string; document: string | null; page: number | null }[] };
+  decision_eligible: boolean; approval_eligible: boolean; incomplete_run: boolean;
+  rejection_creates_report: boolean; needs_confirmation: boolean; actions: Outcome[];
 };
-type Props = { id: string; source: string; onDone: () => void };
+type Props = { id: string; source: string; onDone: () => void; onFeedback?: (message: string) => void };
 const emptyPayment = { supplier: "", invoice_number: "", amount: "", currency: "", evidence: "" };
 const paymentFields = {
   supplier: "Confirmed supplier", invoice_number: "Confirmed invoice number",
@@ -41,22 +64,24 @@ const paymentFields = {
 const inputClass = "block w-full rounded-xl border border-line bg-white px-3 py-2 text-sm";
 const buttonClass = "btn-primary px-4 py-2 text-sm font-semibold disabled:opacity-50";
 
-export function DecisionForm({ id, source, onDone }: Props) {
+export function DecisionForm({ id, source, onDone, onFeedback }: Props) {
   const role = useWorkflowRole();
   if (source !== "app") return <p className="text-sm text-ink-2">Benchmark evidence and decisions are available for inspection.</p>;
-  return <WorkflowPanel key={id + ":" + role} id={id} role={role} onDone={onDone} />;
+  return <WorkflowPanel key={id + ":" + role} id={id} role={role} onDone={onDone} onFeedback={onFeedback} />;
 }
 
-function WorkflowPanel({ id, role, onDone }: { id: string; role: string; onDone: () => void }) {
+function WorkflowPanel({ id, role, onDone, onFeedback }: Omit<Props, "source"> & { role: string }) {
   const base = `/api/verifications/${encodeURIComponent(id)}`;
   const readUrl = `/api/workflows/${encodeURIComponent(id)}`;
   const history = useApi<Event[]>(readUrl + "/history");
   const [workflow, setWorkflow] = useState<Workflow>();
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const submitting = useRef(false);
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [reviewer, setReviewer] = useState("");
-  const [decision, setDecision] = useState<Decision>("APPROVED");
+  const [selectedDecision, setDecision] = useState<Decision | null>(null);
   const [reason, setReason] = useState("");
   const [payment, setPayment] = useState(emptyPayment);
   const [confirmed, setConfirmed] = useState(false);
@@ -71,29 +96,54 @@ function WorkflowPanel({ id, role, onDone }: { id: string; role: string; onDone:
   }, [readUrl, refresh]);
 
   async function submit(path: string, fields: Record<string, unknown> = {}) {
-    if (busy) return;
+    if (submitting.current) return;
+    submitting.current = true;
     setBusy(true);
     setError("");
+    setNotice("");
+    onFeedback?.("");
+    const actor = reviewer.trim();
 
     try {
-      await api(base + path, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ reviewer: reviewer.trim(), role, ...fields }),
-      });
-      setWorkflow(await api<Workflow>(readUrl));
-      onDone();
-    } catch (e) {
-      let requestError = e instanceof Error ? e.message : "The request was interrupted.";
       try {
-        setWorkflow(await api<Workflow>(readUrl));
-        onDone();
+        await api(base + path, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ reviewer: actor, role, ...fields }),
+        });
+      } catch (e) {
+        const requestError = e instanceof Error ? e.message : "The request was interrupted.";
+        setError(requestError);
+        onFeedback?.(requestError);
+        try {
+          const stored = await api<Workflow>(readUrl, { cache: "no-store" });
+          setWorkflow(stored);
+          const uncertain = !(e instanceof ApiError) || e.status === 503;
+          if (path === "/decision" && uncertain && !workflow?.decision &&
+              stored.decision === fields.decision && stored.reviewer === actor &&
+              stored.reason === fields.override_reason) {
+            setError("");
+            const recovered = "The response was interrupted. The recorded decision was recovered from the saved workflow.";
+            setNotice(recovered);
+            onFeedback?.(recovered);
+          }
+        } catch {
+          setWorkflow(undefined);
+          setError(requestError + " Refresh the stored state before submitting again.");
+        }
+        return;
+      }
+
+      try {
+        setWorkflow(await api<Workflow>(readUrl, { cache: "no-store" }));
       } catch {
         setWorkflow(undefined);
-        requestError += " Refresh the stored state before submitting again.";
+        setError("The operation was recorded. Refresh to see the stored outcomes before continuing.");
+        return;
       }
-      setError(requestError);
+      onDone();
     } finally {
       history.reload();
+      submitting.current = false;
       setBusy(false);
     }
   }
@@ -108,8 +158,18 @@ function WorkflowPanel({ id, role, onDone }: { id: string; role: string; onDone:
   }
 
   const deciding = workflow.decision_eligible;
+  const decision = selectedDecision === null || (selectedDecision === "APPROVED" && !workflow.approval_eligible)
+    ? workflow.approval_eligible ? "APPROVED" : "REJECTED"
+    : selectedDecision;
+  const decisionLabels = {
+    ...choices,
+    REJECTED: workflow.rejection_creates_report ? choices.REJECTED : "Reject \u2014 block payment and route to internal review",
+  };
   const needsPayment = (deciding && decision === "APPROVED") || workflow.needs_confirmation;
-  const needsReason = deciding && (decision === "OVERRIDDEN" || (decision === "APPROVED" && workflow.flagged));
+  const evidence = workflow.evidence_verdict;
+  const needsReason = deciding && (workflow.incomplete_run || evidence.status !== "RELIABLE" ||
+    decision === "OVERRIDDEN" ||
+    (decision === "APPROVED" && workflow.flagged));
   const canAct = deciding || workflow.actions.some((a) => a.retryable);
   const validPayment = confirmed && Object.values(payment).every((v) => v.trim()) &&
     /^[A-Z]{3}$/.test(payment.currency) && /^[0-9]+(?:\.[0-9]+)?$/.test(payment.amount) && /[1-9]/.test(payment.amount);
@@ -120,6 +180,15 @@ function WorkflowPanel({ id, role, onDone }: { id: string; role: string; onDone:
     <div>
       <h3 className="font-semibold">{workflowLabels[workflow.status ?? "unset"]}</h3>
       <p>{nextAction(workflow, role)}</p>
+    </div>
+    <div role={evidence.status === "RELIABLE" ? undefined : "status"}>
+      <p>Evidence reliability: {evidence.status.toLowerCase()}</p>
+      {evidence.reasons.length > 0 && <ul>
+        {evidence.reasons.map((reason, index) => <li key={index}>
+          {evidenceReasons[reason.code] ?? reason.code}
+          {reason.document && ` \u00b7 ${reason.document}`}{reason.page && ` page ${reason.page}`}
+        </li>)}
+      </ul>}
     </div>
     <details>
       <summary className="cursor-pointer font-semibold">Workflow history</summary>
@@ -135,6 +204,8 @@ function WorkflowPanel({ id, role, onDone }: { id: string; role: string; onDone:
         </li>)}
       </ol>
     </details>
+    {notice && <p role="status">{notice}</p>}
+    {workflow.audit_sync_warning && <p role="alert">{workflow.audit_sync_warning}</p>}
     {workflow.decision && <div>
       <h3 className="font-semibold">Recorded decision</h3>
       <p>{workflow.decision} by {workflow.reviewer}</p>
@@ -163,9 +234,12 @@ function WorkflowPanel({ id, role, onDone }: { id: string; role: string; onDone:
       <p className="text-xs text-ink-2">The demo uses a self-declared role and reviewer name.</p>
       <label className="block">Reviewer name<input className={inputClass} value={reviewer} onChange={(e) => setReviewer(e.target.value)} /></label>
       {deciding && <>
+        {workflow.incomplete_run && <p>Verification did not finish. You can reject or override with a written reason.</p>}
         <label className="block">Decision<select className={inputClass} value={decision}
           onChange={(e) => setDecision(e.target.value as Decision)}>
-          {(Object.keys(choices) as Decision[]).map((d) => <option key={d} value={d}>{choices[d]}</option>)}
+          {(Object.keys(choices) as Decision[])
+            .filter((d) => d !== "APPROVED" || workflow.approval_eligible)
+            .map((d) => <option key={d} value={d}>{decisionLabels[d]}</option>)}
         </select></label>
         <label className="block">{needsReason ? "Written justification (required)" : "Reason or comment (optional)"}
           <input className={inputClass} value={reason} onChange={(e) => setReason(e.target.value)} /></label>
@@ -183,7 +257,7 @@ function WorkflowPanel({ id, role, onDone }: { id: string; role: string; onDone:
       </>}
       {deciding && <button className={buttonClass} disabled={disabled}
         onClick={() => submit("/decision", { decision, override_reason: reason.trim() || null,
-          ...(decision === "APPROVED" ? { payment: paymentBody } : {}) })}>{choices[decision]}</button>}
+          ...(decision === "APPROVED" ? { payment: paymentBody } : {}) })}>{decisionLabels[decision]}</button>}
       {workflow.needs_confirmation && <button className={buttonClass} disabled={disabled}
         onClick={() => submit("/payment-confirmation", { payment: paymentBody })}>Record verified payment details</button>}
     </fieldset>}
@@ -218,7 +292,9 @@ function nextAction(workflow: Workflow, role: string) {
     case "AWAITING_CORRECTED_INVOICE":
       return "Supplier dispatch was confirmed. This workflow ends here.";
     case "INTERNAL_REVIEW":
-      return "Review the invoice internally.";
+      return workflow.decision === "REJECTED"
+        ? "Review the invoice internally. No supplier report was generated."
+        : "Review the invoice internally.";
     default:
       return "Review the stored evidence and decision.";
   }

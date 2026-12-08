@@ -5,6 +5,7 @@ import json
 import os
 import socket
 import sys
+from contextlib import closing
 from pathlib import Path
 
 
@@ -12,6 +13,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-dir", type=Path, required=True, help="New directory for this demo run")
     parser.add_argument("--web-out", type=Path, required=True, help="Next.js static export directory")
+    parser.add_argument("--decision-checks", action="store_true", help="Add a damaged audit fixture")
+    parser.add_argument("--decision-policy-checks", action="store_true", help="Add incomplete and clean rejection fixtures")
     args = parser.parse_args()
     web_out = args.web_out.resolve()
     if not (web_out / "verifications" / "view" / "index.html").is_file():
@@ -39,6 +42,24 @@ def main():
         "clean": save(db),
         "lifecycle": save_report_evidence(db, fixture_recommendation(source="Receipt.pdf")),
     }
+    if args.decision_checks:
+        from agent_on_duty.audit import store
+
+        with closing(store.connect(db)) as con, con:
+            con.execute("""CREATE TRIGGER synthetic_decision_failure BEFORE INSERT ON decisions
+                           WHEN NEW.reviewer = 'Synthetic failing manager'
+                           BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END""")
+        ids["warning"] = save(db)
+        (db.parent / "audit" / f"{ids['warning']}.json").write_bytes(b"synthetic damaged audit")
+    if args.decision_policy_checks:
+        from agent_on_duty.agent.react import RunStatus
+        from agent_on_duty.evidence import EvidenceReason, EvidenceVerdict
+
+        ids.update(failed=save(db, flagged=True, status=RunStatus.ERROR),
+                   limited=save(db, status=RunStatus.STEP_LIMIT), noFindings=save(db))
+        ids["unreliable"] = save(db, evidence=EvidenceVerdict(
+            status="UNRELIABLE", reasons=[EvidenceReason(code="REQUIRED_OCR_LOSS", document="PO.pdf", page=2)],
+        ))
     sources = api.UPLOADS / "SYN"
     sources.mkdir(parents=True)
     for name, pages in (("Invoice.pdf", 1), ("Receipt.pdf", 12), ("Eintrag.pdf", 2), ("Contrat.pdf", 9)):

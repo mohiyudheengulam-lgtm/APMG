@@ -17,10 +17,13 @@ def db_path(tmp_path, monkeypatch):
     return results / "app" / "aod.sqlite"
 
 
-def _save_verification(db_path):
+def _save_verification(db_path, *, kind=store.WORKSTATION):
     run = AgentRun(package_id="SYNTHETIC", path="B", status=RunStatus.FINISHED,
                    recommendation=Recommendation(package_id="SYNTHETIC"))
-    return store.RecommendationWriter(db_path, db_path.parent / "audit").save(run)
+    store.initialize_database(db_path, kind)
+    return store.RecommendationWriter(db_path, db_path.parent / "audit", kind=kind).save(
+        run, extra={"source": "app"} if kind == store.WORKSTATION else {"tag": db_path.parent.name, "run": 1},
+    )
 
 
 def _legacy_signoff(db_path, verification_id, decision, reason=None):
@@ -44,6 +47,7 @@ def _actions_table_exists(con):
 
 
 def test_fresh_workstation_database(db_path):
+    store.initialize_database(db_path, store.WORKSTATION)
     with closing(store.connect(db_path)) as con:
         assert _actions_table_exists(con)
         assert store.list_actions(con, "unknown") == []
@@ -70,6 +74,10 @@ def test_legacy_migration_preserves_rows_and_foreign_key_mode(db_path):
                   for table in ("verifications", "decisions")}
         assert not _actions_table_exists(legacy)
 
+    audit = db_path.parent / "audit"
+    audit.mkdir()
+    (audit / "historical.json").write_text('{"verification_id":"historical","source":"app"}')
+    store.initialize_database(db_path, store.WORKSTATION)
     with closing(store.connect(db_path)) as con, con:
         assert store.list_actions(con, "historical") == []
         with pytest.raises(sqlite3.IntegrityError, match="no manager decision"):
@@ -194,16 +202,14 @@ def test_action_uses_the_callers_decision_transaction(db_path):
         assert store.list_actions(con, verification_id) == []
 
 
-@pytest.mark.parametrize("tag", ["benchmark", "app"])
-def test_benchmark_database_stays_outside_action_storage(db_path, tag):
-    benchmark_db = db_path.parent.parent / tag / "aod.sqlite"
-    benchmark_db.parent.mkdir(parents=True)
-    if tag == "app":
-        (benchmark_db.parent / "manifest.json").write_text("{}", encoding="utf-8")
-    verification_id = _save_verification(benchmark_db)
-    store.approve(benchmark_db, verification_id, Decision.REJECTED, "Reviewer")
-
-    with closing(store.connect(benchmark_db)) as con:
+def test_benchmark_database_stays_outside_action_storage(db_path):
+    benchmark_db = db_path.parent.parent / "benchmark" / "aod.sqlite"
+    verification_id = _save_verification(benchmark_db, kind=store.BENCHMARK)
+    before = benchmark_db.read_bytes()
+    with pytest.raises(store.DatabaseIdentityError, match="workstation"):
+        store.connect(benchmark_db)
+    with pytest.raises(ValueError, match="workstation"):
+        store.approve(benchmark_db, verification_id, Decision.REJECTED, "Reviewer", workflow_role="manager")
+    with closing(sqlite3.connect(benchmark_db.as_uri() + "?mode=ro", uri=True)) as con:
         assert not _actions_table_exists(con)
-        with pytest.raises(sqlite3.OperationalError, match="no such table: actions"):
-            store.create_action(con, verification_id, "BLOCK_PAYMENT")
+    assert benchmark_db.read_bytes() == before

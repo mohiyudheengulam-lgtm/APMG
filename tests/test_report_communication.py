@@ -178,7 +178,7 @@ def test_pending_revision_blocks_export_and_dispatch_and_new_version_needs_its_o
 
 
 def test_report_approval_without_recorded_payment_block_is_ineligible(db):
-    vid = save(db)
+    vid = save(db, flagged=True)
     store.approve(db, vid, Decision.REJECTED, "Synthetic manager", workflow_role="manager")
     draft = next(row for row in rows(db, "actions") if row["action_type"] == reports.ACTION_TYPE)
     actions.retry_action(db, vid, draft["id"], **MANAGER)

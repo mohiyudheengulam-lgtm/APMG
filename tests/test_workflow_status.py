@@ -75,7 +75,7 @@ def test_authorization_and_override_status_follow_durable_operations(db):
 
 
 def test_rejection_waits_for_both_actions_even_when_block_is_retried_last(db):
-    vid = save(db)
+    vid = save(db, flagged=True)
     approve(db, vid, Decision.REJECTED)
     assert state(db, vid) == workflow.DRAFT_PENDING
     with closing(store.connect(db)) as con, con:
@@ -268,11 +268,12 @@ def test_migration_seeds_only_evidenced_states_without_rewriting_history(http):
         con.execute("CREATE INDEX retained_workflow_index ON workflow_events (verification_id)")
         saved_events = con.execute("SELECT * FROM workflow_events ORDER BY rowid").fetchall()
 
-    expected = {pending: workflow.PENDING, error: None, historical: None, waiting: workflow.AUTHORIZATION_PENDING,
+    expected = {pending: workflow.PENDING, error: workflow.PENDING, historical: None, waiting: workflow.AUTHORIZATION_PENDING,
                 authorized: workflow.RESOLVED, ready: workflow.AWAITING_APPROVAL,
                 early: workflow.DRAFT_PENDING, sent: workflow.CORRECTED_INVOICE}
 
     def reopen():
+        store.initialize_database(db, store.WORKSTATION)
         with closing(store.connect(db)) as con:
             return {r["id"]: r["workflow_status"] for r in con.execute("SELECT id, workflow_status FROM verifications")}
 
@@ -306,26 +307,42 @@ def test_migration_seeds_only_evidenced_states_without_rewriting_history(http):
     assert client.get(view_url).json()["status"] == workflow.AWAITING_APPROVAL
     with pytest.raises(reports.ReportError, match=workflow.AWAITING_APPROVAL):
         recipient(db, early, early_report)
-    request(db, early, early_report)
-    revised = publish(db, early, early_report, prepare(db, early, early_report)["proposal"]["id"])
-    approve_draft(db, early, revised)
-    assert client.get(view_url).json()["report"]["eligible"]
-    assert edges(db, early) == [
-        (workflow.DRAFT_PENDING, workflow.AWAITING_APPROVAL),
-        (workflow.AWAITING_APPROVAL, workflow.DRAFT_PENDING),
-        (workflow.DRAFT_PENDING, workflow.AWAITING_APPROVAL),
-        (workflow.AWAITING_APPROVAL, workflow.AWAITING_DISPATCH),
-    ]
+    with pytest.raises(reports.ReportError, match="unreliable or uncertain"):
+        request(db, early, early_report)
+    assert client.get(view_url).json()["report"]["version"] == 1
+    assert edges(db, early) == [(workflow.DRAFT_PENDING, workflow.AWAITING_APPROVAL)]
 
 
-@pytest.mark.parametrize("tag", ["bench", "app"])
-def test_benchmark_database_remains_outside_workflow_status_migration(db, tag):
-    benchmark = db.parent.parent / tag / db.name
-    benchmark.parent.mkdir()
-    if tag == "app":
-        (benchmark.parent / "manifest.json").write_text("{}", encoding="utf-8")
-    vid = save(benchmark)
-    store.approve(benchmark, vid, Decision.APPROVED, "Benchmark reviewer")
-    with closing(store.connect(benchmark)) as con:
-        assert "workflow_status" not in {r["name"] for r in con.execute("PRAGMA table_info(verifications)")}
+def test_benchmark_database_remains_outside_workflow_status_migration(db):
+    benchmark = db.parent.parent / "bench" / db.name
+    vid = save(benchmark, kind=store.BENCHMARK)
+    with pytest.raises(ValueError, match="workstation"):
+        store.approve(benchmark, vid, Decision.APPROVED, "Benchmark reviewer", workflow_role="manager")
+    with closing(sqlite3.connect(benchmark.as_uri() + "?mode=ro", uri=True)) as con:
+        assert "workflow_status" not in {r[1] for r in con.execute("PRAGMA table_info(verifications)")}
         assert con.execute("SELECT 1 FROM sqlite_master WHERE name = 'workflow_events'").fetchone() is None
+
+
+def test_installed_policy_upgrade_enables_undecided_failures_without_rewriting_history(db):
+    vid = save(db, status=RunStatus.STEP_LIMIT)
+    existing = save(db)
+    approve(db, existing, Decision.OVERRIDDEN, "Synthetic reason")
+    before = history(db, existing)
+    with closing(sqlite3.connect(db)) as con, con:
+        status_guard = con.execute(
+            "SELECT sql FROM sqlite_master WHERE name = 'verification_workflow_requires_event'"
+        ).fetchone()[0]
+        con.execute("DROP TRIGGER verification_workflow_requires_event")
+        con.execute("UPDATE verifications SET workflow_status = NULL WHERE id = ?", (vid,))
+        con.execute(status_guard)
+        con.execute("DROP TRIGGER verification_workflow_starts_pending")
+        con.execute("""CREATE TRIGGER verification_workflow_starts_pending BEFORE INSERT ON verifications
+                       WHEN NEW.workflow_status IS NOT NULL AND NEW.run_status != 'finished'
+                       BEGIN SELECT RAISE(ABORT, 'requires finished'); END""")
+        con.execute("DROP TABLE decision_audit_sync_pending")
+    assert state(db, vid) == workflow.PENDING
+    assert history(db, vid) == []
+    assert history(db, existing) == before
+    approve(db, vid, Decision.REJECTED, "Synthetic step limit")
+    assert state(db, vid) == workflow.INTERNAL_REVIEW
+    assert edges(db, vid) == [(workflow.PENDING, workflow.INTERNAL_REVIEW)]

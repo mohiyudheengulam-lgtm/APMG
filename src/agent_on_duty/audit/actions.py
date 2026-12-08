@@ -6,7 +6,6 @@ import unicodedata
 from contextlib import closing
 from pathlib import Path
 
-from agent_on_duty.agent.react import RunStatus
 from agent_on_duty.audit import reports, store, workflow
 from agent_on_duty.audit.store import PaymentConfirmation
 from agent_on_duty.schemas import Decision, ManagerDecision, ReviewState
@@ -25,7 +24,7 @@ CONFIRMATION_MISMATCH = "Saved confirmation belongs to another verification"
 AMBIGUOUS_IDENTITY = "Confirmed supplier and invoice identifiers are ambiguous"
 AUTHORIZATION_CONFLICT = "A local authorization already exists for this supplier and invoice. Review the conflict"
 VERIFICATION_INELIGIBLE = "Action requires a successful verification with a recommendation"
-PUBLIC_ACTION_ERRORS = {
+PUBLIC_ACTION_ERRORS = {store.EVIDENCE_BLOCKED,
     FLAGGED_REASON_REQUIRED, CONFIRMATION_REQUIRED, CONFIRMATION_MISMATCH,
     AMBIGUOUS_IDENTITY, AUTHORIZATION_CONFLICT, VERIFICATION_INELIGIBLE, *reports.PUBLIC_ERRORS,
 }
@@ -95,7 +94,7 @@ def decide_and_run(
 
 def _read_signoff(con, verification_id):
     decision = con.execute(
-        """SELECT d.*, v.package_id, v.run_status, v.recommendation, v.recommendation_json, v.review_state, s.role
+        """SELECT d.*, v.package_id, v.run_status, v.recommendation, v.recommendation_json, v.evidence_verdict, v.review_state, s.role
            FROM decisions d JOIN verifications v ON v.id = d.verification_id
            JOIN workflow_signoffs s ON s.verification_id = d.verification_id
            WHERE d.verification_id = ?""",
@@ -120,11 +119,12 @@ def run_pending_actions(
         for action in store.list_actions(con, verification_id):
             if action["status"] == "PENDING" and action["action_type"] in LEDGER_OUTCOMES:
                 if (action["action_type"] == "AUTHORIZE_PAYMENT" and confirmation is not None
-                        and confirmation.verification_id == verification_id):
+                        and confirmation.verification_id == verification_id and store.evidence_is_reliable(decision)):
                     store.save_payment_confirmation(con, verification_id, confirmation)
                 _run_ledger_action(con, decision, action, decision["reviewer"])
-        if decision["decision"] != Decision.REJECTED:
-            return store.list_actions(con, verification_id)
+        recorded = store.list_actions(con, verification_id)
+        if not any(action["action_type"] == reports.ACTION_TYPE for action in recorded):
+            return recorded
     # Commit the block first so a report database or event failure cannot undo it.
     with closing(store.connect(db_path)) as con, con:
         con.execute("BEGIN IMMEDIATE")
@@ -146,9 +146,11 @@ def confirm_missing_payment(db_path: Path, confirmation: PaymentConfirmation) ->
     with closing(store.connect(db_path)) as con, con:
         con.execute("BEGIN IMMEDIATE")
         decision = _read_signoff(con, confirmation.verification_id)
-        if (decision["decision"] != Decision.APPROVED or decision["run_status"] != RunStatus.FINISHED
-                or not decision["recommendation"]):
+        if (decision["decision"] != Decision.APPROVED
+                or not workflow.can_approve(decision["run_status"], decision["recommendation"])):
             raise ValueError("confirmation requires an eligible recorded approval")
+        if not store.evidence_is_reliable(decision):
+            raise ValueError(store.EVIDENCE_BLOCKED)
         pending = con.execute(
             "SELECT 1 FROM actions WHERE verification_id = ? AND action_type = 'AUTHORIZE_PAYMENT' "
             "AND status IN ('FAILED', 'PENDING')", (confirmation.verification_id,),
@@ -170,8 +172,6 @@ def retry_action(db_path: Path, verification_id: str, action_id: str, *, reviewe
     with closing(store.connect(db_path)) as con, con:
         con.execute("BEGIN IMMEDIATE")
         decision = _read_signoff(con, verification_id)
-        if decision["run_status"] != RunStatus.FINISHED or not decision["recommendation"]:
-            raise ValueError("retry requires a successful verification")
         query = "SELECT * FROM actions WHERE verification_id = ? AND id = ?"
         key = (verification_id, action_id)
         action = con.execute(query, key).fetchone()
@@ -187,6 +187,8 @@ def retry_action(db_path: Path, verification_id: str, action_id: str, *, reviewe
             raise ValueError("action handler is unavailable")
         if action["status"] not in ("PENDING", "FAILED"):
             raise ValueError("action is ineligible for retry")
+        if action["action_type"] in ("AUTHORIZE_PAYMENT", reports.ACTION_TYPE) and not store.evidence_is_reliable(decision):
+            raise ValueError(store.EVIDENCE_BLOCKED)
         if action["action_type"] == reports.ACTION_TYPE:
             _run_report_action(con, db_path, decision, action, reviewer.strip())
         else:
@@ -197,17 +199,22 @@ def retry_action(db_path: Path, verification_id: str, action_id: str, *, reviewe
 def _run_ledger_action(con, decision, action, actor):
     if action["action_type"] not in store.DECISION_ACTIONS[Decision(decision["decision"])]:
         raise ValueError("action conflicts with the recorded decision")
-    workflow.require(con, decision["verification_id"], {
-        "AUTHORIZE_PAYMENT": workflow.AUTHORIZATION_PENDING,
-        "BLOCK_PAYMENT": workflow.DRAFT_PENDING,
-        "HOLD_PAYMENT": workflow.INTERNAL_REVIEW,
-    }[action["action_type"]])
+    kind = action["action_type"]
+    workflow.require(con, decision["verification_id"], *{
+        "AUTHORIZE_PAYMENT": (workflow.AUTHORIZATION_PENDING,),
+        "BLOCK_PAYMENT": (workflow.DRAFT_PENDING, workflow.INTERNAL_REVIEW),
+        "HOLD_PAYMENT": (workflow.INTERNAL_REVIEW,),
+    }[kind])
     error = output_ref = None
     status = "DONE"
     con.execute("SAVEPOINT ledger_action")
     try:
-        if decision["run_status"] != RunStatus.FINISHED or not decision["recommendation"]:
+        if kind == "AUTHORIZE_PAYMENT" and not workflow.can_approve(
+            decision["run_status"], decision["recommendation"]
+        ):
             raise _ActionValidationError(VERIFICATION_INELIGIBLE)
+        if kind == "AUTHORIZE_PAYMENT" and not store.evidence_is_reliable(decision):
+            raise _ActionValidationError(store.EVIDENCE_BLOCKED)
         _write_ledger(con, decision, action)
     except (_ActionValidationError, sqlite3.IntegrityError) as exc:
         con.execute("ROLLBACK TO ledger_action")
@@ -223,8 +230,10 @@ def _run_report_action(con, db_path, decision, action, actor):
         raise ValueError("action conflicts with the recorded decision")
     workflow.require(con, decision["verification_id"], workflow.DRAFT_PENDING)
     try:
-        if decision["run_status"] != RunStatus.FINISHED or not decision["recommendation"]:
+        if not workflow.can_approve(decision["run_status"], decision["recommendation"]):
             raise reports.ReportError(VERIFICATION_INELIGIBLE)
+        if not store.evidence_is_reliable(decision):
+            raise reports.ReportError(store.EVIDENCE_BLOCKED)
         output_ref = reports.create_draft(con, db_path, decision, action)
     except reports.ReportError as exc:
         _record_attempt(con, decision, action, actor, "FAILED", str(exc), None)

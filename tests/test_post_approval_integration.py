@@ -4,7 +4,8 @@ import hashlib
 import json
 
 from agent_on_duty.agent.react import AgentRun, RunStatus
-from agent_on_duty.audit.store import RecommendationWriter
+from test_post_decision_actions import RELIABLE_EVIDENCE
+from agent_on_duty.audit.store import WORKSTATION, RecommendationWriter, initialize_database
 from agent_on_duty.schemas import Recommendation
 from agent_on_duty.tools.calc import quantity_variance
 from test_calc_round2 import GR_REF, INV_P2, PO, invoice, line, receipt
@@ -32,7 +33,8 @@ def test_merged_calculator_and_ocr_audit_survive_workstation_rejection(http):
         retrieved_evidence=retrieved_evidence,
     )
     audit_dir = db.parent / "audit"
-    vid = RecommendationWriter(db, audit_dir).save(run)
+    initialize_database(db, WORKSTATION)
+    vid = RecommendationWriter(db, audit_dir, kind=WORKSTATION).save(run, evidence=RELIABLE_EVIDENCE)
     base = f"/api/verifications/{vid}"
     rejected = _json_ok(client.post(base + "/decision", json=MANAGER | {"decision": "REJECTED"}))
     assert rejected["decision"] == "REJECTED"

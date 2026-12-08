@@ -37,11 +37,13 @@ class RevisionEdits(BaseModel):
     corrective_actions: FieldEdit | None = None
 
 
-def _findings(con, row):
+def _findings(con, row, *, for_generation=False):
     evidence = con.execute(
-        "SELECT recommendation_json, package_id, recommendation FROM verifications WHERE id = ?",
+        "SELECT recommendation_json, package_id, recommendation, evidence_verdict FROM verifications WHERE id = ?",
         (row["verification_id"],),
     ).fetchone()
+    if for_generation and not store.evidence_is_reliable(evidence):
+        raise reports.ReportError(store.EVIDENCE_BLOCKED)
     return reports.prepare_findings(evidence["recommendation_json"], evidence["package_id"],
                                     evidence["recommendation"])
 
@@ -142,6 +144,7 @@ def request_revision(db_path, verification_id, target, *, reviewer, role, reason
         raise reports.ReportError("Enter a reason for the revision (up to 2000 characters).")
     with _write(db_path, verification_id, reviewer, role, manager_only=True) as (con, row):
         _verify_parent(db_path, row, target)
+        _findings(con, row, for_generation=True)
         request = store.pending_report_revision(con, row["report_id"], row["version"])
         if request is not None:
             if request["reason"] != reason:
@@ -200,7 +203,7 @@ def prepare_revision(db_path, verification_id, target, *, reviewer, role, propos
             raise reports.ReportError(NO_REQUEST)
         reports._require_workflow(con, verification_id, workflow.DRAFT_PENDING)
         latest = _latest_proposal(con, row)
-        findings, fields = _findings(con, row), _published_fields(con, row)
+        findings, fields = _findings(con, row, for_generation=True), _published_fields(con, row)
         changes = _validate_edits(edits, findings, fields)
         encoded = json.dumps(changes, sort_keys=True, ensure_ascii=False)
         if latest is not None and latest["changes_json"] == encoded:
@@ -251,7 +254,7 @@ def publish_revision(db_path, verification_id, target, *, reviewer, role, propos
         version = parent_version + 1
         try:
             _, reference, path = reports._coordinates(db_path, row["action_id"], version)
-            findings = _findings(con, row)
+            findings = _findings(con, row, for_generation=True)
             changes = json.loads(proposal["changes_json"])
             fields = _apply_edits(_published_fields(con, row), changes)
             content = reports.render_pdf(report_id, version, findings, fields)

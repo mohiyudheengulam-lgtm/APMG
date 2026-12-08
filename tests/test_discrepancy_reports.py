@@ -14,7 +14,7 @@ import pytest
 from agent_on_duty.agent.react import AgentRun, RunStatus
 from agent_on_duty.audit import actions, reports, store
 from agent_on_duty.schemas import Decision, Finding, Flag, Recommendation, SourceRef
-from test_post_decision_actions import approve, confirm, db, retry, rows, save
+from test_post_decision_actions import RELIABLE_EVIDENCE, approve, confirm, db, retry, rows, save
 
 
 LONG_LABEL = "Réception " + "Matériel 東京 " * 85 + "FIN.pdf"
@@ -35,11 +35,13 @@ def fixture_recommendation(*, source=LONG_LABEL):
 def save_report_evidence(db, rec=None):
     rec = rec or fixture_recommendation()
     run = AgentRun(package_id=rec.package_id, path="B", status=RunStatus.FINISHED, recommendation=rec)
-    return store.RecommendationWriter(db, db.parent / "audit").save(run, extra={
+    store.initialize_database(db, store.WORKSTATION)
+    return store.RecommendationWriter(db, db.parent / "audit", kind=store.WORKSTATION).save(run, extra={
+        "source": "app",
         "notes": ["Internal private note"],
         "submitted_values": {"invoice": {"document": "invoice-from-filename.pdf", "vendor": "Unverified vendor"}},
         "internal_path": str(db),
-    })
+    }, evidence=RELIABLE_EVIDENCE)
 
 
 def draft_action(db, vid=None):
@@ -78,6 +80,12 @@ def test_invalid_saved_recommendation_is_never_projected_as_empty():
     for raw in (json.dumps(payload), "{}", "{invalid"):
         with pytest.raises(reports.ReportError, match="invalid or unsafe"):
             reports.prepare_findings(raw, rec.package_id, rec.label)
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_pdf_renderer_rejects_empty_drafts_and_revisions(version):
+    with pytest.raises(reports.ReportError, match="invalid or unsafe"):
+        reports.render_pdf("DR-synthetic", version, ())
 
 
 def test_a15_automatic_pdf_fidelity_and_determinism(db):
@@ -130,6 +138,29 @@ def test_a15_automatic_pdf_fidelity_and_determinism(db):
     print(f"Synthetic PDF: {path} (SHA-256 {report['sha256']}, {len(pages)} pages)")
 
 
+def test_business_punctuation_survives_pdf_and_revision(db):
+    from test_report_revisions import prepare, publish, request
+
+    rec = fixture_recommendation(source="MSA §4.2")
+    rec.findings[0].item_no = "10/20"
+    rec.findings[1].item_no = "Part #12: Type A; Revision 2"
+    vid = save_report_evidence(db, rec)
+    _, outcomes = actions.decide_and_run(db, vid, Decision.REJECTED, "Manager", role="manager")
+    assert all(action["status"] == "DONE" for action in outcomes)
+    original = reports.current_report(db, vid)
+    request(db, vid, original)
+    proposal = prepare(db, vid, original)["proposal"]["id"]
+    publish(db, vid, original, proposal)
+    for version in sorted(rows(db, "report_versions"), key=lambda row: row["version"]):
+        content = (db.parent / version["output_ref"]).read_bytes()
+        assert hashlib.sha256(content).hexdigest() == version["sha256"]
+        with pymupdf.open(stream=content) as pdf:
+            text = "\n".join(page.get_text() for page in pdf)
+        for label in ("10/20", "MSA §4.2", "Part #12: Type A; Revision 2"):
+            assert label in text
+    assert [r["version"] for r in rows(db, "report_versions")] == [1, 2]
+
+
 @pytest.mark.parametrize(("label", "error"), [
     (r"C:\private\invoice.pdf", reports.INVALID_EVIDENCE),
     ("Invoice\nprivate note.pdf", reports.INVALID_EVIDENCE),
@@ -147,7 +178,7 @@ def test_bad_finding_stops_draft_without_affecting_block(db, label, error):
 
 @pytest.mark.parametrize("stage", ["render_pdf", "_publish"])
 def test_report_failure_is_retryable(db, monkeypatch, stage):
-    vid = save(db)
+    vid = save(db, flagged=True)
 
     def fail(*args):
         if stage == "render_pdf":
@@ -169,7 +200,7 @@ def test_report_failure_is_retryable(db, monkeypatch, stage):
 
 @pytest.mark.parametrize("table", ["report_versions", "workflow_events"])
 def test_report_recovers_published_file_after_database_rollback(db, monkeypatch, table):
-    vid = save(db)
+    vid = save(db, flagged=True)
     approve(db, vid, Decision.REJECTED)
     action = draft_action(db)
     connect = store.connect
@@ -197,7 +228,7 @@ def test_report_recovers_published_file_after_database_rollback(db, monkeypatch,
 
 @pytest.mark.parametrize("change", ["conflicting-pending", "corrupt-done", "missing-done"])
 def test_conflicting_or_unavailable_artifact_fails_closed(db, change):
-    vid = save(db)
+    vid = save(db, flagged=True)
     approve(db, vid, Decision.REJECTED)
     action = draft_action(db)
     _, _, path = reports._coordinates(db, action["id"])
@@ -226,7 +257,7 @@ def test_conflicting_or_unavailable_artifact_fails_closed(db, change):
 
 
 def test_concurrent_manager_retries_publish_one_version(db, monkeypatch):
-    vid = save(db)
+    vid = save(db, flagged=True)
     approve(db, vid, Decision.REJECTED)
     action = draft_action(db)
     barrier = Barrier(2)
@@ -250,19 +281,22 @@ def test_concurrent_manager_retries_publish_one_version(db, monkeypatch):
 
 def test_migration_keeps_legacy_decisions_and_ignores_benchmark(db):
     benchmark = db.parent.parent / "bench" / db.name
-    vid = save(benchmark)
-    store.approve(benchmark, vid, Decision.REJECTED, "Legacy manager")
-    with closing(store.connect(benchmark)) as con:
+    vid = save(benchmark, kind=store.BENCHMARK)
+    with pytest.raises(ValueError, match="workstation"):
+        store.approve(benchmark, vid, Decision.REJECTED, "Legacy manager", workflow_role="manager")
+    with closing(sqlite3.connect(benchmark.as_uri() + "?mode=ro", uri=True)) as con:
         assert con.execute("SELECT 1 FROM sqlite_master WHERE name = 'report_versions'").fetchone() is None
     with pytest.raises(ValueError, match="workstation"):
         actions.run_pending_actions(benchmark, vid)
     db.parent.mkdir()
     with closing(sqlite3.connect(benchmark)) as source, closing(sqlite3.connect(db)) as destination:
         source.backup(destination)
-    assert rows(db, "decisions")[0]["decision"] == "REJECTED"
-    assert rows(db, "actions") == rows(db, "report_versions") == []
-    with pytest.raises(ValueError, match="sign-off"):
+    before = db.read_bytes()
+    with pytest.raises(store.DatabaseIdentityError, match="location"):
+        store.initialize_database(db, store.WORKSTATION)
+    with pytest.raises(ValueError, match="workstation"):
         actions.run_pending_actions(db, vid)
+    assert db.read_bytes() == before
 
 
 def test_report_only_for_committed_workstation_rejection(db):
@@ -279,7 +313,7 @@ def test_report_only_for_committed_workstation_rejection(db):
 
 
 def test_pinned_input_and_version_metadata_are_immutable(db):
-    vid = save(db)
+    vid = save(db, flagged=True)
     actions.decide_and_run(db, vid, Decision.REJECTED, "Manager", role="manager")
     statements = [
         ("UPDATE verifications SET recommendation_json = '{}' ", "recommendation is immutable"),

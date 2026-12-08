@@ -1,7 +1,6 @@
 """Prepare, publish and approve versioned discrepancy reports."""
 
 import hashlib
-import json
 import os
 import re
 import sqlite3
@@ -16,7 +15,7 @@ import pymupdf
 
 from agent_on_duty.audit import store, workflow
 
-from agent_on_duty.schemas import Flag, Recommendation
+from agent_on_duty.schemas import Flag
 
 ACTION_TYPE = "DRAFT_DISCREPANCY_REPORT"
 VERSION = 1
@@ -62,10 +61,9 @@ class ReportFinding:
 
 
 def _validate_label(value: str) -> str:
-    # These fields carry identifiers or document labels. Free-form notes and paths
-    # do not belong in them. Reject the entire draft if a label cannot be projected.
+    # These labels are rendered as text. Artifact paths use generated coordinates.
     if not value.strip() or value in {".", ".."} or any(
-        unicodedata.category(char)[0] not in "LMN" and char not in " ._()-–—&'’+,©"
+        unicodedata.category(char)[0] not in "LMN" and char not in " ._()-–—&'’+,©/#:§;"
         for char in value
     ):
         raise ReportError(INVALID_EVIDENCE)
@@ -75,14 +73,9 @@ def _validate_label(value: str) -> str:
 def prepare_findings(payload: str | None, package_id: str, label: str) -> tuple[ReportFinding, ...]:
     """Project the stored recommendation onto the supplier-facing fields."""
     try:
-        raw = json.loads(payload, parse_float=Decimal)
-        if not isinstance(raw, dict) or not isinstance(raw.get("findings"), list):
-            raise ValueError("stored recommendation has no findings list")
-        recommendation = Recommendation.model_validate(raw)
-    except (TypeError, ValueError, RecursionError) as exc:
+        recommendation = store.saved_recommendation(payload, package_id, label)
+    except ValueError as exc:
         raise ReportError(INVALID_EVIDENCE) from exc
-    if recommendation.package_id != package_id or recommendation.label != label:
-        raise ReportError(INVALID_EVIDENCE)
     return tuple(
         ReportFinding(
             finding.flag,
@@ -116,8 +109,6 @@ def _body(findings: tuple[ReportFinding, ...], fields: dict | None):
     else:
         yield "Impact amounts describe individual findings. Currency is unverified."
     yield "Source labels and pages come from the saved verification."
-    if not findings:
-        yield "The saved recommendation recorded no findings."
     for number, finding in enumerate(findings, 1):
         yield ""
         yield f"{number}. {FINDING_LABELS[finding.flag]}"
@@ -165,6 +156,8 @@ def _wrap(text: str, font: pymupdf.Font, size: int, width: float):
 
 def render_pdf(report_id: str, version: int, findings: tuple[ReportFinding, ...], fields: dict | None = None) -> bytes:
     """Wrap and paginate text using the same embedded PyMuPDF font on every host."""
+    if not findings:
+        raise ReportError(INVALID_EVIDENCE)
     font = pymupdf.Font("cjk")
     margin, line_height, size = 48, 16, 11
     page_width, page_height = 595, 842

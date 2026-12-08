@@ -304,4 +304,287 @@ Pop-Location
 node scripts/post_approval_demo/check.mjs (Join-Path $run 'demo')
 ```
 
-**Compatibility and limits.** The combined store retains the workstation-only migration and atomic workflow writes. Its only content changes from the individual candidate are `ocr_metrics` and `retrieved_evidence` in JSON serialization. Calculation, extraction, retrieval and benchmark runner match merged main. Benchmark write isolation is a synthetic assertion. No live comparative benchmark, live OCR/LLM run, actual payment or external dispatch was performed. The team still needs to confirm how finished runs with OCR warnings should be handled operationally. Corrected invoice processing, workflow KPIs and the preserved extraction/citation series remain outside Stream A. A38 remains IN_PROGRESS pending final PR readiness approval.
+**Compatibility and limits.** The combined store retains the workstation-only migration and atomic workflow writes. Its only content changes from the individual candidate are `ocr_metrics` and `retrieved_evidence` in JSON serialization. Calculation, extraction, retrieval and benchmark runner match merged main. Benchmark write isolation is a synthetic assertion. No live comparative benchmark, live OCR/LLM run, actual payment or external dispatch was performed. At this historical checkpoint the finished-run OCR policy was still open. See Batch 4B for the implemented policy. Corrected invoice processing, workflow KPIs and the preserved extraction/citation series remain outside Stream A. A38 remains IN_PROGRESS pending final PR readiness approval.
+
+## A38 review remediation — Batch 1
+
+**Baseline and environment.** Windows NT 10.0.26300.0, Python 3.12.10, SQLite 3.49.1, pytest 9.2.0, FastAPI 0.162.0, Starlette 1.10.0, httpx 0.28.1, PyMuPDF 1.28.2, Node 26.13.1, Next.js 16.3.0 and Chrome 158.0.8127.89. The temporary integration worktree started at 8c73132096789ede725bcb2b987dc1a22e244993 with only the unstaged PR publication entry. This section records local synthetic Batch 1 checks separately from the older individual, integrated and teammate runs.
+
+**Reproduction.** The baseline test below passed in 67.60 s, exit 0, with one pre-existing Starlette TestClient/httpx deprecation warning. Its assertions confirmed the pre-fix HTTP 503 after SQLite commit and the pending action's recovery through manual retry. Extracting the baseline _validate_label() from git show HEAD:src/agent_on_duty/audit/reports.py and running it against the three synthetic labels returned invalid evidence each time, exit 0. Inspection confirmed that the baseline frontend catch branch invoked the callback that navigates away from Approvals. No controlled baseline browser replay was run.
+
+~~~powershell
+$py = '<original-checkout>/.venv/Scripts/python.exe'
+& $py -B -m pytest -p no:cacheprovider -q tests/test_workflow_api.py::test_api_projection_failure_recovers_committed_decision
+~~~
+
+**Backend regression scenarios.** The focused suite exercises missing, corrupt, incomplete and mismatched JSON on approval and rejection, authorization or block with report, persistence across reads, repair without changing saved evidence, duplicate refusal and an injected transaction rollback. Existing tests cover role and ownership, manual recovery, path and hash integrity, revision guards, rendering controls and unsupported glyphs. The new punctuation case extracts all three labels from both draft versions and checks their stored hashes.
+
+~~~powershell
+$env:PYTHONPATH = 'src'
+& $py -B -m pytest -p no:cacheprovider -q tests/test_workflow_api.py tests/test_post_decision_actions.py tests/test_discrepancy_reports.py tests/test_report_revisions.py tests/test_report_approval.py tests/test_workflow_status.py
+~~~
+
+The first run produced 112 passes and three failures, exit 1. Two tests still expected a post-commit exception and the new revision test passed its entire proposal instead of the ID. After correction the next run produced 115 passes, one warning, in 123.51 s, exit 0. The next run added two incomplete JSON variants and a verification detail assertion and passed 117 cases in 110.86 s, exit 0. The final run also exercised restoration of UTF-8 evidence and passed all 117 cases with one existing Starlette TestClient/httpx deprecation warning in 130.17 s, exit 0.
+
+**Browser and frontend scenarios.** From web, run the focused lint, type and build commands. Start the server from the worktree root in a fresh run directory and pass the same path to the Chrome harness. The fixture injects a real pre-commit SQLite failure for the synthetic failing reviewer. The harness elicits a real HTTP 409 by forwarding a flagged approval without its required comment. It also checks a normal authorization, one request from a double click, authoritative recovery after a lost response, and warning persistence on the destination and reload.
+
+~~~powershell
+Set-Location web
+npm.cmd run lint
+.\node_modules\.bin\tsc.cmd --noEmit --incremental false
+$env:AOD_EXPORT = '1'
+npm.cmd run build -- --webpack
+Set-Location ..
+# First terminal, with $py and PYTHONPATH as above. Pick a fresh $run.
+& $py -B scripts/post_approval_demo/serve.py --run-dir $run --web-out web/out --decision-checks
+# Second terminal, with the same $run.
+node scripts/post_approval_demo/check.mjs $run --decision-checks
+~~~
+
+Lint and TypeScript completed with exit 0 and no reported warnings. The first browser run passed normal authorization and exited 1 when Approvals lacked the manager role. The harness now explicitly selects the simulated manager after full-page navigation. The second run exited 1 after the browser loaded the stale export and navigated away on HTTP 409. The preceding build had omitted AOD_EXPORT, so it updated .next rather than web/out. The export command above includes the required environment variable. The first run with the fresh export passed normal authorization and both HTTP error checks. Its recovery assertion exited 1 because the selector used the wrong capitalization, even though the recovered-decision notice was visible. The selector now matches the displayed phrase. The full backend regression and six-checkpoint demo are reserved for later acceptance evidence.
+
+The static export build with AOD_EXPORT=1 exited 0 with no reported warnings. The final focused Chrome run exited 0 with five passing checkpoints covering all six decision criteria. It verified normal authorization, HTTP 409 and genuine HTTP 503 with visible errors and no navigation, recovery from a dropped response with one POST from a double click, and a committed warning on the destination and after reload. The synthetic fixture root was %TEMP%/aod-a38-batch1-b7321b935dc14d4db18d450344474e61.
+
+## A38 review remediation — Batch 2
+
+**Baseline and environment.** Windows, the same Python environment and local Chrome harness as Batch 1. Starting commit 8c73132096789ede725bcb2b987dc1a22e244993 on feature/sara/post-approval-integration, with the 15 Batch 1 files unstaged. The fixtures are synthetic and local.
+
+**Scenarios.** The API tests cover failed and step-limited runs with partial findings, approval refusal, mandatory reasons, procurement refusal, duplicate decisions, and authorized retries of blocked or held payments despite a damaged audit trace. Finished-run cases cover empty, missing, malformed, mismatched and absent recommendation data. They verify REJECTED, INTERNAL_REVIEW, one payment block and no supplier report. The shared renderer refuses empty draft and revision inputs. Migration checks preserve existing history and make undecided older records eligible for review. Existing selectors verify normal authorization, report lifecycle, report revision, duplicate protection, Batch 1 warnings and historical compatibility.
+
+~~~powershell
+$py = '<original-checkout>/.venv/Scripts/python.exe'
+$env:PYTHONPATH = 'src'
+& $py -B -m pytest -p no:cacheprovider -q tests/test_workflow_api.py tests/test_post_decision_actions.py tests/test_discrepancy_reports.py tests/test_report_revisions.py tests/test_report_approval.py tests/test_workflow_status.py tests/test_action_persistence.py tests/test_report_communication.py tests/test_post_approval_integration.py tests/test_report_lifecycle.py
+Set-Location web
+npm.cmd run lint
+.\node_modules\.bin\tsc.cmd --noEmit --incremental false
+$env:AOD_EXPORT = '1'
+npm.cmd run build -- --webpack
+Set-Location ..
+# Start the server and run Chrome in separate terminals with the same fresh $run.
+& $py -B scripts/post_approval_demo/serve.py --run-dir $run --web-out web/out --decision-policy-checks
+node scripts/post_approval_demo/check.mjs $run --decision-policy-checks
+# Repeat with a second fresh $run to check Batch 1 interactions.
+& $py -B scripts/post_approval_demo/serve.py --run-dir $run --web-out web/out --decision-checks
+node scripts/post_approval_demo/check.mjs $run --decision-checks
+~~~
+
+Previously published historical report versions remain preserved. A legacy empty draft intent cannot render a new PDF or revision. Evidence labels that fail presentation validation on an otherwise eligible draft still surface the existing report action error. The full regression and full browser lifecycle remain reserved for final acceptance.
+
+The first focused backend run exited 1 with 157 passes and one failure in 136.14 s. The revision citation test expected a report from an empty recommendation. Its revised synthetic fixture has an existing saved citation and puts the replacement package file outside that citation list.
+
+Lint, TypeScript and the static export exited 0 with no reported warnings. Chrome passed four decision-policy checkpoints and five Batch 1 checkpoints, both exit 0. The fixture roots were %TEMP%/aod-a38-batch2-3d5ccdc5a142472f9d173af75fd5d05d for the policy and %TEMP%/aod-a38-batch2-3c4c35c9b3cc4017863e969f6ef4c2c8 for Batch 1 interactions.
+
+The final focused backend run passed 161 tests in 131.72 s, exit 0. The only warning was the existing Starlette TestClient/httpx deprecation. It included the finished run without a recommendation and rejection of empty initial and revised PDFs.
+
+## A38 review remediation — Batch 3
+
+**Baseline and scope.** Windows, the same Python environment as Batches 1 and 2. Starting commit 8c73132096789ede725bcb2b987dc1a22e244993, with the confirmed 21 unstaged changes. All database inputs are disposable and synthetic. No real benchmark or full regression was launched.
+
+**Scenarios.** Check explicit fresh initialization and reopening, legacy classification and record preservation, unknown SQLite application IDs, conflicting provenance and workflow schema, role and source gates, moved and renamed benchmark files, reserved tags and case collisions, orphaned benchmark resumes, and OCR metadata. Run the existing targeted action, report, workflow and benchmark-evaluation tests for Batch 1/2 compatibility.
+
+~~~powershell
+$py = '<original-checkout>/.venv/Scripts/python.exe'
+$env:PYTHONPATH = 'src'
+& $py -B -m pytest -p no:cacheprovider -q tests/test_database_identity.py tests/test_action_persistence.py tests/test_hitl.py tests/test_workflow_api.py tests/test_workflow_status.py tests/test_post_decision_actions.py tests/test_discrepancy_reports.py tests/test_report_approval.py tests/test_report_revisions.py tests/test_report_communication.py tests/test_post_approval_integration.py tests/test_report_lifecycle.py tests/test_benchmark_validation.py
+# Start the server and run Chrome in separate terminals with the same fresh $run.
+& $py -B scripts/post_approval_demo/serve.py --run-dir $run --web-out web/out --decision-policy-checks
+node scripts/post_approval_demo/check.mjs $run --decision-policy-checks
+~~~
+
+The first compatibility run without the new identity-specific test file passed 176 cases in 131.85 s, exit 0, with one pre-existing Starlette TestClient/httpx deprecation warning. The browser check reuses the unchanged Batch 2 frontend export.
+
+The first run with the identity-specific tests passed 193 cases in 172.08 s, exit 0, with the same warning. The next run added validation of the expected core schema before claiming a legacy store.
+
+The focused Chrome policy check passed four checkpoints, exit 0. It verified ordinary authorization, rejection of a failed verification, override of a step-limited verification, and the block-only outcome for a finished run without findings. The disposable fixture was %TEMP%/aod-a38-batch3-91c7f2c006f444429a34f54d65a254ce.
+
+The final targeted run passed 194 tests in 132.55 s, exit 0. The only warning was the existing Starlette TestClient/httpx deprecation. It included the legacy wrong-schema rejection and all Batch 1/2 compatibility selectors above.
+
+## A38 review remediation — Batch 4 final integration validation
+
+**Snapshot.** Temporary integration worktree on feature/sara/post-approval-integration at 8c73132096789ede725bcb2b987dc1a22e244993. The starting snapshot included the 29 modified files and untracked identity test from the earlier batches. The evidence root is %TEMP%/aod-a38-batch4-0b610cbf152840daa9dba2d020056a42. The original, decision and policy browser modes each use a fresh isolated fixture and Chrome profile.
+
+**Environment.** Windows NT 10.0.26300.0, Python 3.12.10, SQLite 3.49.1, pytest 9.2.0, FastAPI 0.162.0, Starlette 1.10.0, httpx 0.28.1, PyMuPDF 1.28.2, Node 26.13.1, npm 11.20.0, Next.js 16.3.0 and Chrome 158.0.8127.89. The original checkout supplied the existing Python dependencies. The integration worktree supplied application and test sources. Each run uses disposable local test data. Retrieval path and effective mode do not apply to the seeded browser fixtures.
+
+| Check | Result |
+| --- | --- |
+| Full backend suite | **294 passed in 164.02 s**, exit 0. One existing Starlette TestClient/httpx deprecation warning. |
+| EV01–EV12 | **PASS** in the full run. The summary contained 25 distinct scenario selectors and 44 distinct passed cases. Per-scenario case counts, including overlaps, are EV01 3, EV02 2, EV03 9, EV04 2, EV05 5, EV06 3, EV07 3, EV08 3, EV09 5, EV10 12, EV11 4 and EV12 3. |
+| Remediation | **PASS** in the full run. Ten mapped Batch 1 cases cover audit projection and punctuation. Twelve mapped Batch 2 cases cover incomplete decisions, no-report rejections and the installed-policy upgrade. Eighteen Batch 3 identity cases cover initialization, legacy classification, conflicts, moves, reserved tags and blocked writes. |
+| Calculator, OCR and benchmark compatibility | **PASS** in synthetic tests. Calculator output, source citations and saved OCR metadata survived the workstation rejection and report. Legacy migration preserved evidence and history. The benchmark validation module passed 13 tests, alongside the identity and API isolation cases. |
+| Fresh locked frontend | **PASS**, exit 0 for npm install, lint, TypeScript and static webpack build. npm installed 397 packages offline in 42 s. The existing ESLint deprecation and unrs-resolver install-script notice were reported. The 397 installed lock entries matched version, integrity and source. All 32 copied frontend inputs matched the worktree by SHA-256. |
+| Original Chrome lifecycle | **PASS**, six checkpoints, exit 0. Clean authorization, rejection and v1 approval, revision and fresh v2 approval, exact attachment and unchanged pre-dispatch status, recovery from lost dispatch response, and persisted attestation with seven transitions. The rejection step also verified lost decision recovery. |
+| Chrome remediation | **PASS**, five decision checks and four policy checks, both exit 0. Verified normal authorization, visible HTTP 409 and 503, recovered decisions with one POST from a double click, warning persistence, incomplete-run refusal and reasoned decisions, and the block-only finished rejection. |
+
+### Exact commands
+
+From the integration worktree in PowerShell, with a new temporary directory for the evidence:
+
+~~~powershell
+$run = Join-Path $env:TEMP ('aod-a38-batch4-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $run | Out-Null
+$py = '<original-checkout>/.venv/Scripts/python.exe'
+$env:PYTHONPATH = 'src'
+$env:AOD_HOME = Join-Path $run 'backend-home'
+& $py -B -m pytest -p no:cacheprovider -rA --basetemp (Join-Path $run 'pytest') *> (Join-Path $run 'backend.log')
+
+$web = Join-Path $run 'web'
+New-Item -ItemType Directory -Path $web | Out-Null
+Copy-Item -LiteralPath 'web/src','web/public' -Destination $web -Recurse
+Copy-Item -LiteralPath 'web/next.config.ts','web/tsconfig.json','web/eslint.config.mjs','web/postcss.config.mjs','web/package.json','web/package-lock.json' -Destination $web
+Push-Location $web
+npm.cmd ci --offline --no-audit --no-fund
+npm.cmd run lint
+.\node_modules\.bin\tsc.cmd --noEmit --incremental false
+$env:AOD_EXPORT = '1'
+$env:NEXT_TELEMETRY_DISABLED = '1'
+npm.cmd run build -- --webpack
+Pop-Location
+
+# Run each server and its checker in separate terminals from the worktree root.
+& $py -B scripts/post_approval_demo/serve.py --run-dir (Join-Path $run 'original') --web-out (Join-Path $web 'out')
+node scripts/post_approval_demo/check.mjs (Join-Path $run 'original')
+& $py -B scripts/post_approval_demo/serve.py --run-dir (Join-Path $run 'decision') --web-out (Join-Path $web 'out') --decision-checks
+node scripts/post_approval_demo/check.mjs (Join-Path $run 'decision') --decision-checks
+& $py -B scripts/post_approval_demo/serve.py --run-dir (Join-Path $run 'policy') --web-out (Join-Path $web 'out') --decision-policy-checks
+node scripts/post_approval_demo/check.mjs (Join-Path $run 'policy') --decision-policy-checks
+~~~
+
+The backend summary comparison is recorded in backend-evidence.log. It matches passed pytest node IDs to the existing EV sections and flags any missing selector. Installed frontend inputs and lockfile checks are recorded in frontend-inputs.log. Earlier individual, Stream A and teammate evidence remains separate.
+
+### Artifact and reset verification
+
+Read-only SQLite and MIME checks passed after the original Chrome server shut down. SQLite integrity was valid. The two audit traces, local authorization, payment block, both approved report hashes, exported and downloaded email bytes, decoded v2 attachment and single dispatch attestation matched. Reusing the existing fixture directory failed with the expected FileExistsError and exit 1. Its SQLite SHA-256 stayed unchanged.
+
+~~~powershell
+& $py -B (Join-Path $run 'check_backend_evidence.py') $run
+$demo = Join-Path $run 'original'
+& $py -B (Join-Path $run 'check_demo_artifacts.py') $demo
+$db = Join-Path $demo 'home/results/app/aod.sqlite'
+$before = (Get-FileHash -LiteralPath $db).Hash
+& $py -B scripts/post_approval_demo/serve.py --run-dir $demo --web-out (Join-Path $web 'out')
+$resetExit = $LASTEXITCODE
+$after = (Get-FileHash -LiteralPath $db).Hash
+~~~
+
+Both evidence scripts and their output are in the temporary evidence root. The read-only check recorded SQLite SHA-256 22a11fa95226db8574fef34689998344fb9cfe95c42795845761a74975ba9b8c. The v2 PDF and decoded attachment shared e73873c262dec6e5e4a3d2a826410a5623f917bbf1fa00c29c69370094dcb75b. The local email and downloaded copy shared 924e5571c794e4255c11166210d8b7fe4cb9a6de10637ed7de182daf06538942.
+
+### Acceptance reassessment against the current worktree
+
+| Task IDs | Verdict and evidence |
+| --- | --- |
+| A01 | **PASS for local preflight.** Confirmed branch, HEAD, index and changed paths. Remote freshness remains backed by the historical publication record and was not rechecked for this local batch. |
+| A02, A05 | **Prior VERIFIED evidence retained.** Approved baseline, preservation commits and baseline test evidence remain in the dated progress entries. |
+| A03, A04, A06 | **PASS.** Current store, API and UI behavior matches the documented design. The business workflow records incomplete-run policy, report eligibility and synchronization recovery. The architecture records persistent identity and legacy guards. |
+| A07–A11 | **PASS.** Verified identity-aware migration, atomic intents, local ledger, audit preservation, downstream action outcomes, named manager retries and concurrent duplicate protection. EV01–EV05 and EV10–EV12 provide scenario evidence. |
+| A12–A13 | **PASS.** API role, decision and retry tests plus Chrome confirmed visible errors, authoritative recovery and the expected manager/procurement controls. |
+| A14–A17 | **PASS.** Report input fidelity, punctuation, deterministic artifact checks, exact-version approval and revision were verified. Empty or unreliable findings lead to the block-only route. |
+| A18–A20 | **PASS.** EV04 and EV06–EV09 plus the connected browser lifecycle verified the exact approved attachment, local export and separate simulated dispatch attestation. |
+| A21–A26 | **PASS.** Legacy migration, guarded workflow transitions, append-only history, list/detail/history APIs and connected status persistence passed. Affected internal-review and report paths were verified. |
+| A27–A33, A36 | **DEFERRED.** Existing scope and status retained. |
+| A34–A35 | **PASS.** Reused the documented scenario selectors and recorded current results from the full regression, locked frontend build and Chrome runs. |
+| A37 | **PASS.** Architecture, workflow rules, limits and shared-code coordination are current. |
+| A38 / M6 | **IN_PROGRESS.** Local final integration validation and the demo handover are complete. Sara's review and teammate coordination are pending before any publication work. |
+
+At this historical checkpoint, finished-run OCR warning policy was open. Batch 4B superseded that policy. Live model, OCR and comparative benchmark runs, external dispatch, real payment and the deferred features are outside this acceptance result. Workstation roles remain simulated. Legacy databases with ambiguous provenance require recovery of trusted companion files before initialization.
+
+## A38 review remediation — Batch 4B evidence reliability
+
+Started on feature/sara/post-approval-integration at 8c73132096789ede725bcb2b987dc1a22e244993 with the 30 modified files and untracked identity test from the earlier batches. The earlier Batch 4 full regression remains historical evidence.
+
+Focused scenarios distinguish required loss, demonstrated noncritical loss, ambiguous loss, missing metadata, and genuine discrepancies. They exercise typed record completeness, assisted fallback, physical page citations, direct workflow API requests, pending authorization and retry, blocked new report generation, legacy migration and audit JSON loss.
+
+~~~powershell
+$py = '<original-checkout>/.venv/Scripts/python.exe'
+$env:PYTHONPATH = 'src'
+$env:AOD_HOME = Join-Path $run 'backend-home'
+& $py -B -m pytest -p no:cacheprovider -q --basetemp (Join-Path $run 'pytest-final') tests/test_evidence_reliability.py tests/test_workflow_api.py tests/test_post_decision_actions.py tests/test_workflow_status.py tests/test_post_approval_integration.py tests/test_discrepancy_reports.py tests/test_report_approval.py tests/test_report_revisions.py tests/test_database_identity.py tests/test_hitl.py tests/test_agent.py tests/test_robustness.py tests/test_path_b.py tests/test_benchmark_validation.py
+Set-Location web
+npm.cmd run lint
+.\node_modules\.bin\tsc.cmd --noEmit --incremental false
+$env:AOD_EXPORT = '1'
+$env:NEXT_TELEMETRY_DISABLED = '1'
+npm.cmd run build -- --webpack
+Set-Location ..
+# Run the server and Chrome in separate terminals with the same fresh fixture directory.
+$demo = Join-Path $run 'chrome'
+& $py -B scripts/post_approval_demo/serve.py --run-dir $demo --web-out web/out --decision-policy-checks
+node scripts/post_approval_demo/check.mjs $demo --decision-policy-checks
+~~~
+
+The initial backend run passed 175 cases and failed two, exit 1. Its legacy lifecycle still expected a new revision from an unevaluated historical run, and the existing OCR test double exposed an unnecessary default-argument change. The revised checks keep the historical report accessible, assert that new legacy revisions are blocked, and retain the original default extraction call. Test data and browser fixtures are disposable. No real benchmark was run.
+
+The expanded focused run passed 192 cases and failed one in 179.95 s, exit 1, with the existing Starlette TestClient/httpx deprecation warning. The workstation completeness fallback correctly entered research mode, and its warning omitted the diagnostic detail. After including the detail, rerun the evidence and fallback tests with a separate fixture directory.
+
+~~~powershell
+& $py -B -m pytest -p no:cacheprovider -q --basetemp (Join-Path $run 'pytest-retest') tests/test_evidence_reliability.py tests/test_robustness.py::test_assisted_falls_back_when_uncertain
+~~~
+
+Frontend lint, TypeScript and the static export exited 0. The policy browser run passed five checkpoints, exit 0. It verified clean authorization, failed rejection, step-limited override, a no-findings payment block, and a finished unreliable run with a persisted document/page reason and internal review without a report.
+
+After the diagnostic fix, all 17 retest cases passed in 76.94 s, exit 0. The only warning was the existing Starlette TestClient/httpx deprecation. The other 192 passing cases are evidence from the broader focused run before the diagnostic-only change. The full broader command was not rerun after that final change.
+
+## A38 Batch 4C final integration regression
+
+Starting snapshot: branch feature/sara/post-approval-integration at 8c73132096789ede725bcb2b987dc1a22e244993 with 35 modified files and three untracked files. Prior Batch 1?4B evidence remains separate. Current validation uses disposable SQLite, source PDFs and browser profiles.
+
+### Commands
+
+From the integration worktree in PowerShell, with a fresh temporary evidence directory $r:
+
+~~~powershell
+$py = '<original-checkout>/.venv/Scripts/python.exe'
+$env:PYTHONPATH = 'src'
+$env:AOD_HOME = Join-Path $r 'backend-home'
+& $py -B -m pytest -p no:cacheprovider -rA --basetemp (Join-Path $r 'pytest') *> "$r/backend.log"
+Set-Location web
+npm.cmd run lint
+.\node_modules\.bin\tsc.cmd --noEmit --incremental false
+$env:AOD_EXPORT = '1'
+$env:NEXT_TELEMETRY_DISABLED = '1'
+npm.cmd run build -- --webpack
+Set-Location ..
+# Start each server and run its corresponding Chrome script in a separate terminal.
+& $py -B scripts/post_approval_demo/serve.py --run-dir (Join-Path $r 'original') --web-out web/out
+node scripts/post_approval_demo/check.mjs (Join-Path $r 'original')
+& $py -B scripts/post_approval_demo/serve.py --run-dir (Join-Path $r 'policy') --web-out web/out --decision-policy-checks
+node scripts/post_approval_demo/check.mjs (Join-Path $r 'policy') --decision-policy-checks
+& $py -B scripts/post_approval_demo/serve.py --run-dir (Join-Path $r 'decision') --web-out web/out --decision-checks
+node scripts/post_approval_demo/check.mjs (Join-Path $r 'decision') --decision-checks
+~~~
+
+The single full run passed **310 tests in 200.74 s**, exit 0, with one existing Starlette TestClient/httpx deprecation warning. The Batch 4 log checker matched all EV01-EV12 selectors against this run (25 selectors, 44 distinct passed cases). It also matched 10 Batch 1 cases, 12 Batch 2 cases, 18 persistent-identity cases and 13 benchmark validation cases. These sets can overlap. All 16 evidence reliability cases passed, including the previously failing workstation assisted-fallback warning test. Synthetic calculator/OCR persistence, legacy migration and workstation page citations passed.
+
+Current frontend lint, TypeScript and static export each exited 0 with the existing installed dependencies. The earlier Batch 4 fresh locked install remains separate evidence. The first Chrome attempt stopped during fixture startup before making assertions. The retry used separate fresh directories and a longer startup allowance. Logs are retained under %TEMP%/aod-a38-4c-1796684686548.
+
+All three Chrome retries exited 0 against the current static export. The original lifecycle passed six checkpoints, the decision mode passed five, and the policy mode passed five, including the finished unreliable run and persisted evidence warning. The successful logs use the original-retry, decision-retry and policy-retry names. The initial fixture startup timeout produced no assertion results.
+
+**Acceptance reassessment.** A06-A13 pass the current synthetic evidence, authorization, audit and retry checks. A14-A20 pass the report and dispatch lifecycle. A21-A26 pass legacy migration, guarded transitions, history and UI persistence. A34-A35 pass the EV selector mapping and current regression. A37 documentation is current. Earlier baseline and design evidence remains in place. A27-A33 and A36 remain deferred. A38 and M6 remain IN_PROGRESS pending review and coordination. Research row/page attribution and structured OCR reconciliation remain Stream B work. Live benchmarking and publication were outside this run.
+
+## A38 Batch 5B publication review findings
+
+The focused run passed 58 tests in 100.07 seconds, exit 0. Lint, TypeScript and the static export exited 0. The backend tests cover uniquely linked, missing, ambiguous and nonrequired agreements, including two distinct sources with the same filename. They check the approval and report outcomes and the status returned for unflagged queue records. Prior Batch 4C evidence remains separate.
+
+Use a fresh disposable run directory $r and the project Python environment. In the integration worktree, run:
+
+~~~powershell
+$py = '<original-checkout>/.venv/Scripts/python.exe'
+$env:PYTHONPATH = 'src'
+$env:AOD_HOME = Join-Path $r 'backend-home'
+& $py -B -m pytest -p no:cacheprovider -q --basetemp (Join-Path $r 'focused') tests/test_evidence_reliability.py tests/test_workflow_api.py
+& $py -B -m pytest -p no:cacheprovider -rA --basetemp (Join-Path $r 'pytest') *> "$r/backend.log"
+Set-Location web
+npm.cmd run lint
+.\node_modules\.bin\tsc.cmd --noEmit --incremental false
+$env:AOD_EXPORT = '1'
+$env:NEXT_TELEMETRY_DISABLED = '1'
+npm.cmd run build -- --webpack
+Set-Location ..
+# Run the server and matching Chrome checker in separate terminals, on fresh fixtures.
+& $py -B scripts/post_approval_demo/serve.py --run-dir (Join-Path $r 'policy') --web-out web/out --decision-policy-checks
+node scripts/post_approval_demo/check.mjs (Join-Path $r 'policy') --decision-policy-checks
+& $py -B scripts/post_approval_demo/serve.py --run-dir (Join-Path $r 'decision') --web-out web/out --decision-checks
+node scripts/post_approval_demo/check.mjs (Join-Path $r 'decision') --decision-checks
+~~~
+
+The one final full regression passed **317 tests in 216.16 seconds**, exit 0. The existing Starlette TestClient/httpx deprecation was the only warning. The Batch 4 selector checker confirmed all EV01-EV12 cases (25 selectors, 44 distinct passed cases). The decision and policy Chrome modes each passed five checkpoints, exit 0, including the unflagged available-for-review assertion. The six original lifecycle checkpoints remain Batch 4C evidence. Logs are retained under %TEMP%/aod-a38-5b-1796719325930.

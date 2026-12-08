@@ -15,7 +15,7 @@ from test_workflow_api import MANAGER, http
 
 
 def draft(db):
-    vid = save(db)
+    vid = save(db, flagged=True)
     actions.decide_and_run(db, vid, Decision.REJECTED, "Rejecting manager", role="manager")
     return vid, reports.current_report(db, vid)
 
@@ -105,7 +105,7 @@ def test_api_rejects_missing_or_ineligible_report(http):
     _, report = draft(db)
     body = MANAGER | target(report)
     assert client.get("/api/verifications/unknown/report").status_code == 404
-    undecided, pending, approved = save(db), save(db), save(db)
+    undecided, pending, approved = save(db), save(db, flagged=True), save(db)
     approve(db, pending, Decision.REJECTED)
     actions.decide_and_run(db, approved, Decision.APPROVED, "Payment manager",
                            role="manager", confirmation=confirm(approved))
@@ -238,7 +238,7 @@ def test_database_constraints_with_foreign_keys_off(db):
 
 def test_additive_migration_preserves_a15_and_skips_benchmark(db):
     legacy = store.WORKFLOW_SCHEMA.split("CREATE VIEW IF NOT EXISTS current_report_versions AS", 1)[0] + "COMMIT;"
-    vid = save(db)
+    vid = save(db, flagged=True)
     actions.decide_and_run(db, vid, Decision.REJECTED, "Legacy manager", role="manager")
     tables = ("verifications", "decisions", "actions", "workflow_signoffs", "payment_ledger",
               "report_versions", "workflow_events")
@@ -257,6 +257,7 @@ def test_additive_migration_preserves_a15_and_skips_benchmark(db):
             where = " WHERE event_type = 'ACTION_OUTCOME'" if table == "workflow_events" else ""
             con.execute(f"INSERT INTO {table} ({columns}) SELECT {columns} FROM source.{table}{where}")
             before[table] = columns, con.execute(f"SELECT {columns} FROM {table}").fetchall()
+    store.initialize_database(db, store.WORKSTATION)
     with closing(store.connect(db)) as con:
         for table in tables:
             columns, saved = before[table]
@@ -264,8 +265,8 @@ def test_additive_migration_preserves_a15_and_skips_benchmark(db):
     assert rows(db, "report_approvals") == []
     assert approve_draft(db, vid, reports.current_report(db, vid))["approval"]
     benchmark = db.parent.parent / "benchmark" / db.name
-    benchmark_vid = save(benchmark)
-    with closing(store.connect(benchmark)) as con:
+    benchmark_vid = save(benchmark, kind=store.BENCHMARK)
+    with closing(sqlite3.connect(benchmark.as_uri() + "?mode=ro", uri=True)) as con:
         assert con.execute("SELECT 1 FROM sqlite_master WHERE name = 'report_approvals'").fetchone() is None
     with pytest.raises(ValueError, match="workstation"):
         approve_draft(benchmark, benchmark_vid, reports.current_report(db, vid))

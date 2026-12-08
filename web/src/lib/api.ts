@@ -25,6 +25,7 @@ export type VerificationRow = {
   path: "A" | "B";
   created_at: string;
   run_status: string;
+  evidence_status?: "RELIABLE" | "UNCERTAIN" | "UNRELIABLE" | null;
   recommendation: string | null;
   flags: string[];
   review_state: "PENDING_REVIEW" | "REVIEWED";
@@ -143,6 +144,12 @@ export type Job = {
   created_at: string;
 };
 
+export class ApiError extends Error {
+  constructor(public readonly status: number, message: string) {
+    super(message);
+  }
+}
+
 export async function apiResponse(url: string, init?: RequestInit): Promise<Response> {
   const res = await fetch(url, { cache: "no-store", ...init });
   if (!res.ok) {
@@ -150,7 +157,7 @@ export async function apiResponse(url: string, init?: RequestInit): Promise<Resp
     try {
       detail = (await res.json()).detail ?? detail;
     } catch {}
-    throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+    throw new ApiError(res.status, typeof detail === "string" ? detail : JSON.stringify(detail));
   }
   return res;
 }

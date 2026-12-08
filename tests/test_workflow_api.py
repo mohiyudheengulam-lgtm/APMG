@@ -1,5 +1,7 @@
 """Synthetic HTTP integration checks for workstation financial controls."""
 import ast
+import json
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -60,7 +62,7 @@ def test_api_confirmed_flagged_and_clean(http):
 ])
 def test_api_block_and_hold(http, decision, expected):
     client, db = http
-    vid = save(db)
+    vid = save(db, flagged=decision == "REJECTED")
     url = f"/api/verifications/{vid}"
     response = client.post(url + "/decision", json=MANAGER | {"decision": decision, "override_reason": "Review"})
     assert response.status_code == 200
@@ -76,7 +78,7 @@ def test_api_block_and_hold(http, decision, expected):
 
 def test_api_report_retry_checks_role_ownership_and_completed_artifact(http):
     client, db = http
-    vid, other = save(db), save(db)
+    vid, other = save(db, flagged=True), save(db, flagged=True)
     for verification_id in (vid, other):
         store.approve(db, verification_id, Decision.REJECTED, "Synthetic manager", workflow_role="manager")
     url = f"/api/verifications/{vid}"
@@ -113,10 +115,10 @@ def test_api_benchmark_and_failed_verification(http):
     client, db = http
     vid = save(db, status=RunStatus.ERROR)
     url = f"/api/verifications/{vid}"
-    assert not client.get(url+"/actions").json()["decision_eligible"]
+    assert not client.get(url+"/actions").json()["approval_eligible"]
     assert client.post(url+"/decision", json=MANAGER | {"decision":"APPROVED","payment":PAYMENT}).status_code == 409
     benchmark = db.parent.parent / "benchmark" / db.name
-    bid = save(benchmark)
+    bid = save(benchmark, kind=store.BENCHMARK)
     url = f"/api/verifications/{bid}"
     original = benchmark.read_bytes()
     assert client.get("/api/verifications?source=benchmark").status_code == 200
@@ -168,28 +170,86 @@ def test_api_payment_validation(http, change):
     assert client.post(url,json=MANAGER | {"decision":"APPROVED","payment":PAYMENT | change}).status_code == 422
 
 
-def test_api_projection_failure_recovers_committed_decision(http):
+@pytest.mark.parametrize("damage", ["missing", "corrupt", "wrong-verification", "incomplete"])
+@pytest.mark.parametrize("decision", ["APPROVED", "REJECTED"])
+def test_api_projection_failure_recovers_committed_decision(http, damage, decision):
     client, db = http
-    vid = save(db)
-    (db.parent/"audit"/f"{vid}.json").write_text("broken trace")
+    vid = save(db, flagged=decision == "REJECTED")
+    path = db.parent / "audit" / f"{vid}.json"
+    original_record = json.loads(path.read_bytes())
+    original_record["notes"] = ["Synthetic receipt from Zürich"]
+    original = json.dumps(original_record, ensure_ascii=False).encode("utf-8")
+    path.write_bytes(original)
+    if damage == "missing":
+        path.rename(path.with_suffix(".backup"))
+    elif damage == "corrupt":
+        path.write_bytes(b"broken trace")
+    elif damage == "wrong-verification":
+        path.write_text('{"verification_id": "another-verification", "steps": []}')
+    else:
+        path.write_text(json.dumps({"verification_id": vid}))
+    damaged = path.read_bytes() if path.exists() else None
     url = f"/api/verifications/{vid}"
-    response = client.post(url+"/decision",json=MANAGER | {"decision":"APPROVED","payment":PAYMENT})
-    assert response.status_code == 503 and str(db.parent) not in response.text
-    stored = client.get(url+"/actions").json()
-    assert stored["decision"] == "APPROVED" and not stored["decision_eligible"]
-    assert stored["actions"][0]["status"] == "PENDING"
-    workflow_url = f"/api/workflows/{vid}"
-    assert client.get(workflow_url).json()["status"] == "PAYMENT_AUTHORIZATION_PENDING"
-    pending_history = client.get(workflow_url + "/history").json()
-    assert [event["new_status"] for event in pending_history] == ["PAYMENT_AUTHORIZATION_PENDING"]
-    action = stored["actions"][0]
-    assert client.post(url + f"/actions/{action['id']}/retry", json=MANAGER).status_code == 200
-    assert client.get(workflow_url).json()["status"] == "RESOLVED"
-    assert [event["new_status"] for event in client.get(workflow_url + "/history").json()] == [
-        "PAYMENT_AUTHORIZATION_PENDING", "RESOLVED",
-    ]
+    body = MANAGER | {"decision": decision}
+    if decision == "APPROVED":
+        body["payment"] = PAYMENT
+    response = client.post(url + "/decision", json=body)
+    # The decision and intents already committed. Return their actual outcomes and the pending projection.
+    assert response.status_code == 200 and str(db.parent) not in response.text
+    stored = client.get(url + "/actions").json()
+    assert stored == response.json()
+    assert stored["decision"] == decision and not stored["decision_eligible"]
+    assert stored["audit_sync_warning"] == store.AUDIT_SYNC_WARNING
+    assert {a["type"] for a in stored["actions"]} == (
+        {"AUTHORIZE_PAYMENT"} if decision == "APPROVED" else {"BLOCK_PAYMENT", "DRAFT_DISCREPANCY_REPORT"}
+    )
+    assert all(a["status"] == "DONE" and a["attempt_count"] == 1 for a in stored["actions"])
+    expected_ledger = "PAYMENT_AUTHORIZED" if decision == "APPROVED" else "PAYMENT_BLOCKED"
+    assert [a["ledger"]["outcome"] for a in stored["actions"] if a["ledger"]] == [expected_ledger]
     detail = client.get(url).json()
-    assert detail["row"]["decision"] == "APPROVED" and "audit_path" not in detail["row"]
+    assert detail["row"]["decision"] == decision and "audit_path" not in detail["row"]
+    assert "steps" not in detail["audit"]
+    assert client.post(url + "/decision", json=body).status_code == 409
+    with TestClient(api.app) as reopened:
+        workflow = reopened.get(f"/api/workflows/{vid}").json()
+        assert workflow["decision"] == decision and workflow["audit_sync_warning"] == store.AUDIT_SYNC_WARNING
+    with closing(store.connect(db)) as con:
+        for table, count in (("decisions", 1), ("payment_ledger", 1),
+                             ("report_versions", int(decision == "REJECTED"))):
+            assert con.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == count
+    assert not store.repair_decision_audit(db, vid)
+    assert (path.read_bytes() if path.exists() else None) == damaged
+    if path.exists():
+        path.rename(path.with_suffix(".damaged"))
+    path.write_bytes(original)
+    assert store.repair_decision_audit(db, vid)
+    assert client.get(url + "/actions").json() == stored | {"audit_sync_warning": None}
+    repaired = json.loads(path.read_bytes())
+    assert repaired.pop("manager_decision")["decision"] == decision
+    assert repaired.pop("review_state") == "REVIEWED"
+    del original_record["manager_decision"], original_record["review_state"]
+    assert repaired == original_record
+
+
+def test_api_precommit_failure_leaves_no_decision_or_actions(http):
+    client, db = http
+    vid = save(db, flagged=False)
+    path = db.parent / "audit" / f"{vid}.json"
+    original = path.read_bytes()
+    with closing(store.connect(db)) as con, con:
+        con.execute("""CREATE TRIGGER synthetic_abort BEFORE INSERT ON actions
+                       BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END""")
+    url = f"/api/verifications/{vid}"
+    response = client.post(url + "/decision", json=MANAGER | {"decision": "APPROVED", "payment": PAYMENT})
+    assert response.status_code == 503
+    state = client.get(url + "/actions").json()
+    assert state["decision"] is None and state["decision_eligible"]
+    assert state["audit_sync_warning"] is None and state["actions"] == []
+    assert path.read_bytes() == original
+    with closing(store.connect(db)) as con:
+        for table in ("decisions", "actions", "workflow_signoffs", "payment_confirmations", "payment_ledger",
+                      "decision_audit_sync_pending"):
+            assert con.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
 
 
 def test_legacy_streamlit_has_no_direct_decision_writer():
@@ -203,14 +263,18 @@ def test_workflow_read_routes_filter_and_isolate(http):
     client, db = http
     assert client.get("/api/workflows").json() == []
     pending = save(db)
-    unset = save(db, status=RunStatus.ERROR)
-    rejected = save(db)
+    failed = save(db, status=RunStatus.ERROR)
+    unset = "unknown-status"
+    with closing(store.connect(db)) as con, con:
+        con.execute("""INSERT INTO verifications (id, package_id, path, created_at, run_status, audit_path)
+                       VALUES (?, 'SYN', 'B', 'then', 'unknown', 'unused')""", (unset,))
+    rejected = save(db, flagged=True)
     base = f"/api/verifications/{rejected}"
     assert client.post(base + "/decision", json=MANAGER | {"decision": "REJECTED"}).status_code == 200
     look = "/api/workflows"
     for status, vid in (("unset", unset), ("PENDING_MANAGER_REVIEW", pending), ("REPORT_AWAITING_APPROVAL", rejected)):
         listed = client.get(look, params={"status": status}).json()
-        assert [row["id"] for row in listed] == [vid]
+        assert {row["id"] for row in listed} == ({vid, failed} if status == "PENDING_MANAGER_REVIEW" else {vid})
     detail = client.get(f"{look}/{rejected}").json()
     assert detail["status"] == "REPORT_AWAITING_APPROVAL"
     assert detail["report"]["version"] == 1 and detail["report"]["dispatch"] is None
@@ -241,3 +305,85 @@ def test_workflow_reads_redact_private_action_errors(http):
     assert detail["actions"][0]["error"] == history[-1]["error"]
     assert "private database diagnostic" not in history[-1]["error"]
     assert client.get("/api/workflows").json()[0]["has_failure"]
+
+
+@pytest.mark.parametrize("run_status", [RunStatus.ERROR, RunStatus.STEP_LIMIT])
+@pytest.mark.parametrize(("decision", "kind", "outcome"), [
+    ("REJECTED", "BLOCK_PAYMENT", "PAYMENT_BLOCKED"),
+    ("OVERRIDDEN", "HOLD_PAYMENT", "PAYMENT_ON_HOLD"),
+])
+def test_incomplete_run_requires_reason_and_never_authorizes_or_drafts(http, run_status, decision, kind, outcome):
+    client, db = http
+    vid = save(db, flagged=True, status=run_status)  # Partial findings must not drive a supplier report.
+    url = f"/api/verifications/{vid}"
+    workflow_url = f"/api/workflows/{vid}"
+    before = client.get(workflow_url).json()
+    assert before["status"] == "PENDING_MANAGER_REVIEW"
+    assert before["decision_eligible"] and before["incomplete_run"]
+    assert not before["approval_eligible"] and not before["rejection_creates_report"]
+    for body, code in [
+        (MANAGER | {"decision": "APPROVED", "override_reason": "Tried", "payment": PAYMENT}, 409),
+        (MANAGER | {"decision": decision, "override_reason": "  "}, 409),
+        (MANAGER | {"decision": decision, "role": "procurement", "override_reason": "Reason"}, 403),
+    ]:
+        assert client.post(url + "/decision", json=body).status_code == code
+    assert client.get(workflow_url).json() == before
+
+    audit = db.parent / "audit" / f"{vid}.json"
+    audit.write_bytes(b"synthetic damaged audit")
+    body = MANAGER | {"decision": decision, "override_reason": "Verification did not finish"}
+    with closing(store.connect(db)) as con, con:
+        con.execute("""CREATE TRIGGER synthetic_block BEFORE INSERT ON payment_ledger
+                       BEGIN SELECT RAISE(FAIL, 'synthetic write failure'); END""")
+    response = client.post(url + "/decision", json=body)
+    assert response.status_code == 200
+    failed, = response.json()["actions"]
+    assert failed["type"] == kind and failed["status"] == "FAILED" and failed["retryable"]
+    assert response.json()["audit_sync_warning"] == store.AUDIT_SYNC_WARNING
+    with closing(store.connect(db)) as con, con:
+        con.execute("DROP TRIGGER synthetic_block")
+    retry_url = url + f"/actions/{failed['id']}/retry"
+    assert client.post(retry_url, json=MANAGER | {"role": "procurement"}).status_code == 403
+    result = client.post(retry_url, json=MANAGER)
+    assert result.status_code == 200
+    actual, = result.json()["actions"]
+    assert actual["status"] == "DONE" and actual["attempt_count"] == 2
+    assert actual["ledger"]["outcome"] == outcome
+    assert client.post(retry_url, json=MANAGER).json() == result.json()
+    assert client.post(url + "/decision", json=body).status_code == 409
+    detail = client.get(workflow_url).json()
+    assert (detail["status"], detail["decision"], detail["reason"]) == ("INTERNAL_REVIEW", decision, body["override_reason"])
+    assert detail["report"] is None and detail["audit_sync_warning"] == store.AUDIT_SYNC_WARNING
+    assert [event["new_status"] for event in client.get(workflow_url + "/history").json()] == ["INTERNAL_REVIEW", None, None]
+    assert audit.read_bytes() == b"synthetic damaged audit"
+
+
+@pytest.mark.parametrize("evidence", ["empty", "missing", "malformed", "mismatched", "no-recommendation"])
+def test_finished_rejection_without_reliable_findings_stops_at_internal_review(http, evidence):
+    client, db = http
+    vid = save(db, flagged=evidence != "empty")
+    if evidence != "empty":
+        payload = {"missing": None, "malformed": "{", "mismatched": '{"package_id":"other","findings":[]}',
+                   "no-recommendation": None}[evidence]
+        with closing(store.connect(db)) as con, con:
+            con.execute("UPDATE verifications SET recommendation_json = ? WHERE id = ?", (payload, vid))
+            if evidence == "no-recommendation":
+                con.execute("UPDATE verifications SET recommendation = NULL WHERE id = ?", (vid,))
+    url = f"/api/verifications/{vid}"
+    before = client.get(url + "/actions").json()
+    assert before["decision_eligible"] and not before["rejection_creates_report"]
+    assert before["approval_eligible"] == (evidence != "no-recommendation")
+    body = MANAGER | {"decision": "REJECTED"}
+    result = client.post(url + "/decision", json=body)
+    assert result.status_code == 200
+    action, = result.json()["actions"]
+    assert result.json()["decision"] == "REJECTED"
+    assert (action["type"], action["status"], action["ledger"]["outcome"]) == ("BLOCK_PAYMENT", "DONE", "PAYMENT_BLOCKED")
+    assert client.post(url + "/decision", json=body).status_code == 409
+    detail = client.get(f"/api/workflows/{vid}").json()
+    assert detail["status"] == "INTERNAL_REVIEW" and detail["report"] is None
+    assert [event["new_status"] for event in client.get(f"/api/workflows/{vid}/history").json()] == ["INTERNAL_REVIEW", None]
+    assert not (db.parent / "reports").exists()
+    with closing(store.connect(db)) as con:
+        for table, count in (("decisions", 1), ("payment_ledger", 1), ("report_versions", 0)):
+            assert con.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == count

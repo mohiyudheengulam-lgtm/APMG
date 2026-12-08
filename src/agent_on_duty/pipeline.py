@@ -11,8 +11,9 @@ from pathlib import Path
 
 from agent_on_duty import contracts as library
 from agent_on_duty.agent.react import AgentRun, PathATools, PathBTools, Verifier
-from agent_on_duty.audit.store import RecommendationWriter
-from agent_on_duty.extraction.check import check_package
+from agent_on_duty.audit.store import WORKSTATION, RecommendationWriter
+from agent_on_duty.evidence import assess_evidence
+from agent_on_duty.extraction.check import check_completeness, check_package
 from agent_on_duty.extraction.extract import (
     DocType, ExtractedPackage, extract_document, extract_package, merge_ocr_reports, ocr_report,
 )
@@ -87,7 +88,12 @@ def _mounts(cs: list[library.Contract], index_root: Path, lib: Path) -> dict[str
     return mounts
 
 
-def prepare(package_dir: Path, path: str, index_root: Path, rebuild: bool = False, lib: Path = library.LIBRARY) -> dict:
+def workstation_index(index_root: Path) -> Path:
+    return index_root / "workstation-evidence"
+
+
+def prepare(package_dir: Path, path: str, index_root: Path, rebuild: bool = False, lib: Path = library.LIBRARY,
+            *, source_pages: bool = False) -> dict:
     """Build the package's Path A index or Path B bundle (each path runs its own extraction) and link library
     contracts. Cached; rebuilt when the set of linked contracts changes."""
     out = index_root / path / package_dir.name
@@ -99,18 +105,19 @@ def prepare(package_dir: Path, path: str, index_root: Path, rebuild: bool = Fals
             and cached.get("build_cache_version") == BUILD_CACHE_VERSION and "ocr_metrics" in cached):
         return cached
     t0 = time.perf_counter()
-    pkg = extract_package(package_dir)
+    pkg = extract_package(package_dir, source_pages=True) if source_pages else extract_package(package_dir)
     t_extract = time.perf_counter() - t0
     cs = linked_contracts(pkg, lib)
     ids = sorted(c.id for c in cs)
-    if cached and cached.get("contracts", []) == ids:
+    if cached and not source_pages and cached.get("contracts", []) == ids:
         return cached
     if path == "A":
         for c in cs:
             contract_index(c, "A", index_root, lib)
         stats = PathAIndex.build(package_dir, out, pkg=pkg, t_extract=t_extract)
     else:
-        stats = path_b.convert(package_dir, out, pkg=pkg, t_extract=t_extract, mounts=_mounts(cs, index_root, lib))
+        stats = path_b.convert(package_dir, out, pkg=pkg, t_extract=t_extract,
+                               mounts=_mounts(cs, index_root, lib), source_pages=source_pages)
     stats["contracts"] = ids
     stats["source_fingerprint"] = source_fingerprint
     stats["library_fingerprint"] = library_fingerprint
@@ -135,10 +142,14 @@ def verify(package_dir: Path, path: str, index_root: Path, writer: Recommendatio
            lib: Path = library.LIBRARY, client=None) -> tuple[AgentRun, str | None]:
     """assisted=True pre-submits the documents from extraction (fast mode for real use; never used by the benchmark).
     Assisted mode is only used when the extraction passes its self-check; otherwise the run falls back to research mode."""
-    build = prepare(package_dir, path, index_root, lib=lib)
-    pkg = extract_package(package_dir)
+    workstation = writer is not None and writer.kind == WORKSTATION
+    if workstation:
+        index_root = workstation_index(index_root)
+    build = prepare(package_dir, path, index_root, lib=lib, source_pages=workstation)
+    pkg = extract_package(package_dir, source_pages=True) if workstation else extract_package(package_dir)
     check = check_package(pkg, package_dir)
-    use_assisted = assisted and check.status == "verified"
+    completeness = check_completeness(pkg) if workstation else []
+    use_assisted = assisted and check.status == "verified" and all(c.ok for c in completeness)
     verifier = Verifier(package_dir.name, retrieval_for(package_dir, path, index_root, lib), documents=build.get("documents"),
                         assisted=pkg if use_assisted else None)
     verifier.run.extraction_check = check.model_dump()
@@ -159,10 +170,14 @@ def verify(package_dir: Path, path: str, index_root: Path, writer: Recommendatio
             "OCR evidence is incomplete on one or more source pages; treat this recommendation as unverified."
         )
     if assisted and not use_assisted:
+        problems = check.problems + [c for c in completeness if not c.ok]
         verifier.run.notes.append("Assisted mode fell back to research mode: the extraction could not be verified ("
-                                  + "; ".join(f"{c.document}: {c.name}" for c in check.problems) + ").")
+                                  + "; ".join(f"{c.document}: {c.name} ({c.detail})" for c in problems) + ").")
     if check.status != "verified":
         verifier.run.notes.append("Extraction uncertain — check the values against the documents.")
     run = verifier.verify(client=client, on_step=on_step)
-    vid = writer.save(run, (extra or {}) | {"build": build}) if writer else None
+    evidence = None
+    if workstation:
+        evidence = assess_evidence(run, pkg, check, completeness, linked_contract_ids=build.get("contracts", ()))
+    vid = writer.save(run, (extra or {}) | {"build": build}, evidence=evidence) if writer else None
     return run, vid
