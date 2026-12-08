@@ -54,6 +54,11 @@ For a manual demo, open the printed links and follow the steps below. The automa
 
 ## How to demo in 5 minutes
 
+
+**Clean authorization fixture.** Use the supplied clean, digitally generated PDF with native selectable text. For a live verification, use a complete, digitally generated invoice, purchase order and goods receipt with readable structured values and reliable evidence. The demo seeds the SQLite verdict as RELIABLE and displays synthetic PDFs. It verifies the decision and local ledger workflow, while live extraction and OCR are outside this fixture.
+
+**OCR restriction.** If the workstation records OCR_STRUCTURED_VALUES_UNVERIFIED on a required page, the evidence is UNCERTAIN and payment authorization remains unavailable. Use a reasoned rejection or override for internal review, or verify a fresh reliable source. Keep the evidence safeguard active during the demo.
+
 Before the demo, complete the setup and locked build above. Start an isolated server for the original lifecycle. Run the Chrome checker once against it and keep the server running so the recorded lifecycle is ready to show. For the remediation examples, prepare separate runs with `--decision-checks` and `--decision-policy-checks` on both the server and checker. Use the printed fixture links or open their verification IDs from `fixture.json`.
 
 | Time | Show |
@@ -189,3 +194,7 @@ web/src/lib/api.ts
 ### Draft PR #10 update
 
 Batch 5B closes the local contract-applicability and queue findings. Required evidence with multiple or missing linked agreement candidates stays uncertain, so payment authorization and new supplier reports remain blocked. Finished unreliable or uncertain reviews are visible even without discrepancy flags. Backend regression passed 317 tests, including all EV01-EV12 selectors. Both affected Chrome modes passed. Shared-code review is pending. Research row/page attribution and structured OCR reconciliation remain Stream B work.
+
+### Published candidate and teammate follow-up
+
+Batch 5C published commit af53acd65278f0a18c6e46724544a400b7bec2f8 as the head of open PR #10. The local follow-up addresses the Approvals refresh-warning comment and clarifies the clean demo in the five-minute guide. If the outcomes reload fails after a commitment, remain on Approvals and follow the refresh warning or the verification link. The existing decision and ledger/report actions remain saved. See the [follow-up evaluation](agent_on_duty_evaluation.md#a38-teammate-review-follow-up) for commands and results. A38 and M6 remain IN_PROGRESS.

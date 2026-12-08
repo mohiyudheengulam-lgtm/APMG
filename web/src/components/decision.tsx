@@ -136,8 +136,10 @@ function WorkflowPanel({ id, role, onDone, onFeedback }: Omit<Props, "source"> &
       try {
         setWorkflow(await api<Workflow>(readUrl, { cache: "no-store" }));
       } catch {
+        const refreshWarning = "The operation was recorded. Refresh to see the stored outcomes before continuing.";
         setWorkflow(undefined);
-        setError("The operation was recorded. Refresh to see the stored outcomes before continuing.");
+        setError(refreshWarning);
+        onFeedback?.(refreshWarning);
         return;
       }
       onDone();

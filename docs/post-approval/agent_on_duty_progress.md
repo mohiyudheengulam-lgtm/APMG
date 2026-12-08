@@ -1,6 +1,6 @@
 # Agent on Duty --- Progress and evidence log
 
-**Updated:** 2026-12-08. **Current checkpoint:** A38 Batch 5B publication blockers resolved. **A38:** IN_PROGRESS pending Sara's review.
+**Updated:** 2026-12-08. **Current checkpoint:** A38 teammate review follow-up validated. **A38:** IN_PROGRESS pending Sara's review.
 
 ## Status summary
 
@@ -780,3 +780,11 @@ No application fixes were needed. The [evaluation](agent_on_duty_evaluation.md#a
 ## 2026-12-08 - A38 Batch 5B publication blockers
 
 Required contract ambiguity now keeps the evidence verdict uncertain through the existing decision and report gates. The default Approvals list includes unflagged uncertain and unreliable cases. The docs use portable path placeholders and identify superseded OCR policy statements as historical. The focused run passed 58 tests, the single full run passed 317, and both affected Chrome modes passed all 10 checkpoints. A38 and M6 remain IN_PROGRESS. Send the candidate for coordinated review only after Sara authorizes publication.
+
+## 2026-12-08 - A38 Batch 5C publication and teammate follow-up
+
+Published Batch 5C as af53acd65278f0a18c6e46724544a400b7bec2f8 on feature/sara/post-approval-integration. At publication, PR #10 was open and unmerged, and the published head matched the local commit. The pre-existing Git maintenance lock remained in place.
+
+Two nonblocking comments covered post-decision outcome reload on Approvals and the clean demo's assumptions. The form now forwards the recorded-operation refresh warning to Approvals so it stays visible after the queue removes the reviewed card. The failed reload clears the form and keeps the manager on Approvals. A successful reload still navigates to verification detail. The clean browser check asserts the saved RELIABLE verdict and checks a single local ledger authorization. The handover describes the native-text PDF requirement, the seeded fixture and the structured OCR restriction. A38 and M6 remain IN_PROGRESS pending review and publication authorization for this follow-up.
+
+Targeted frontend syntax, lint, type and build checks passed, and all five Chrome decision checkpoints passed. The clean RELIABLE fixture authorized 102.3000 EUR locally. The injected failure preserved feedback after the Approvals list refreshed with one committed decision request. Backend evidence remains the 317 passing Batch 5B tests.

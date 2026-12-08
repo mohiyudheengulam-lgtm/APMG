@@ -588,3 +588,28 @@ node scripts/post_approval_demo/check.mjs (Join-Path $r 'decision') --decision-c
 ~~~
 
 The one final full regression passed **317 tests in 216.16 seconds**, exit 0. The existing Starlette TestClient/httpx deprecation was the only warning. The Batch 4 selector checker confirmed all EV01-EV12 cases (25 selectors, 44 distinct passed cases). The decision and policy Chrome modes each passed five checkpoints, exit 0, including the unflagged available-for-review assertion. The six original lifecycle checkpoints remain Batch 4C evidence. Logs are retained under %TEMP%/aod-a38-5b-1796719325930.
+
+## A38 teammate review follow-up
+
+Baseline af53acd65278f0a18c6e46724544a400b7bec2f8 is the Batch 5C commit published on feature/sara/post-approval-integration for PR #10. Reuse its 317 passing backend tests. The follow-up changes the frontend decision feedback and the synthetic browser driver. Backend policy and the demo fixture are unchanged.
+
+Run from the integration worktree using the existing project environment and a fresh disposable directory $run. Start the server and run the Chrome checker in separate terminals.
+
+~~~powershell
+node --check scripts/post_approval_demo/check.mjs
+Set-Location web
+npm.cmd run lint
+.\node_modules\.bin\tsc.cmd --noEmit --incremental false
+$env:AOD_EXPORT = '1'
+$env:NEXT_TELEMETRY_DISABLED = '1'
+npm.cmd run build -- --webpack
+Set-Location ..
+$py = '<original-checkout>/.venv/Scripts/python.exe'
+$env:PYTHONPATH = 'src'
+& $py -B scripts/post_approval_demo/serve.py --run-dir $run --web-out web/out --decision-checks
+node scripts/post_approval_demo/check.mjs $run --decision-checks
+~~~
+
+Node syntax check, lint, TypeScript and static export each exited 0.
+
+Chrome decision mode passed **five checkpoints**, exit 0. The clean fixture had saved RELIABLE evidence and one completed local authorization for 102.3000 EUR. HTTP 409 and 503 stayed visible. The committed decision with an injected outcome reload failure stayed on Approvals, showed the refresh warning after the queue poll and sent only one decision POST. A successful outcome reload navigated to verification detail and preserved the audit synchronization warning. Evidence is under %TEMP%/aod-a38-review-1796723309543.

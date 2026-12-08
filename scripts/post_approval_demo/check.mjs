@@ -158,6 +158,7 @@ try {
     if (panel) panel.open = true;
   });
 
+  assert.equal((await workflow("clean")).evidence_verdict.status, "RELIABLE");
   await navigate("clean", "manager");
   await contains("Manager financial controls");
   await fill("Reviewer name", "Demo approving manager");
@@ -183,7 +184,7 @@ try {
   await contains("decision recorded · Demo approving manager");
   const cleanHistory = await history("clean");
   assert.deepEqual(cleanHistory.map(event => event.new_status), ["PAYMENT_AUTHORIZATION_PENDING", "RESOLVED"]);
-  console.log("PASS clean confirmation, one local authorization, persisted RESOLVED and history");
+  console.log("PASS clean RELIABLE fixture, one local authorization, persisted RESOLVED and history");
 
   if (decisionPolicyChecks) {
     const reject = "Reject \u2014 block payment and route to internal review";
@@ -277,24 +278,37 @@ try {
     console.log("PASS genuine HTTP 503 remains visible on Approvals");
 
     await fill("Reviewer name", "Lifecycle rejecting manager");
-    await run(() => {
+    await run((id) => {
       const original = window.fetch;
       window.decisionRequests = 0;
+      let committed = false;
       window.fetch = async (...args) => {
-        if (!String(args[0]).endsWith("/decision")) return original(...args);
-        window.decisionRequests++;
-        const result = await original(...args);
-        if (!result.ok) throw Error("Expected the real decision to succeed");
-        throw Error("Synthetic lost decision response");
+        const path = new URL(String(args[0]), location.origin).pathname;
+        if (path === "/api/verifications/" + id + "/decision") {
+          window.decisionRequests++;
+          const response = await original(...args);
+          committed = response.ok;
+          return response;
+        }
+        if (committed && path === "/api/workflows/" + id) {
+          throw Error("Synthetic outcome reload failure");
+        }
+        return original(...args);
       };
-    });
+    }, ids.lifecycle);
     await click(reject, true);
-    await contains("recorded decision was recovered");
+    const refreshWarning = "The operation was recorded. Refresh to see the stored outcomes before continuing.";
+    await contains(refreshWarning);
+    assert.equal(await run(() => location.pathname), "/approvals/");
+    assert.equal(await visible(reject), false);
+    const committed = await workflow("lifecycle");
+    assert.equal(committed.decision, "REJECTED");
+    assert.deepEqual(committed.actions.map((action) => action.status), ["DONE", "DONE"]);
+    await contains("View verification"); // The queue poll removed the reviewed card.
+    await contains(refreshWarning);
+    assert.equal(await run(() => location.pathname), "/approvals/");
     assert.equal(await run(() => window.decisionRequests), 1);
-    const recovered = await workflow("lifecycle");
-    assert.equal(recovered.decision, "REJECTED");
-    assert.deepEqual(recovered.actions.map((action) => action.status), ["DONE", "DONE"]);
-    console.log("PASS authoritative recovery with one request after duplicate click");
+    console.log("PASS committed decision reload failure keeps warning on Approvals after queue refresh");
 
     await send("Page.navigate", { url: origin + "/approvals/" });
     await contains("Manager approvals");
@@ -310,7 +324,7 @@ try {
     await send("Page.reload");
     await contains(warning);
     assert.equal((await workflow("warning")).decision, "OVERRIDDEN");
-    console.log("PASS committed decision warning on destination and after reload");
+    console.log("PASS successful outcome reload navigates from Approvals and preserves the audit warning");
   } else {
     await navigate("lifecycle", "manager");
     await contains("Manager financial controls");
