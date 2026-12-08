@@ -226,6 +226,22 @@ class ReadArgs(BaseModel):
         return out[:5]
 
 
+def _normalize_json_array_paths(args: dict) -> dict:
+    normalized = args.copy()
+    for field in ("paths", "path"):
+        value = normalized.get(field)
+        if not isinstance(value, str) or not value.lstrip().startswith("["):
+            continue
+        try:
+            decoded = json.loads(value)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{field} must be a JSON array of filenames") from exc
+        if not isinstance(decoded, list) or any(not isinstance(item, str) for item in decoded):
+            raise ValueError(f"{field} must be a JSON array containing only filenames")
+        normalized[field] = decoded
+    return normalized
+
+
 def _tool(name: str, description: str, model: type[BaseModel]) -> dict:
     schema = model.model_json_schema()
     return {"type": "function", "function": {"name": name, "description": description, "parameters": schema}}
@@ -286,8 +302,9 @@ class PathBTools:
 
     hint = "Open it with read; for the MSA read 'msa/index.md' first, then the section file it links."
 
-    def __init__(self, bundle: PathBBundle):
+    def __init__(self, bundle: PathBBundle, *, normalize_json_path_arrays: bool = False):
         self.bundle = bundle
+        self.normalize_json_path_arrays = normalize_json_path_arrays
         self.last_texts: dict[str, str] = {}  # document -> text revealed by the last call
 
     def resolve_document(self, name: str) -> str:
@@ -306,6 +323,8 @@ class PathBTools:
     def call(self, name: str, args: dict) -> tuple[str, set[tuple[str, int]]]:
         texts, seen = [], set()
         self.last_texts = {}
+        if self.normalize_json_path_arrays:
+            args = _normalize_json_array_paths(args)
         for path in ReadArgs(**args).all_paths():
             try:
                 text, meta = self.bundle.read_with_meta(path)
