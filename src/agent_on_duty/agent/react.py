@@ -202,8 +202,7 @@ class ReadArgs(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _normalise(cls, data: object) -> object:
-        """Qwen3-1.7b sometimes passes paths as a dict mapping labels to filenames.
-        Flatten to a list of strings so validation succeeds."""
+        """Normalize dictionary and JSON-array string paths to lists of strings."""
         if not isinstance(data, dict):
             return data
         for field in ("paths", "path"):
@@ -216,6 +215,15 @@ class ReadArgs(BaseModel):
                     elif isinstance(item, list):
                         flat.extend(s for s in item if isinstance(s, str))
                 data[field] = flat
+            elif isinstance(v, str) and v.startswith("["):
+                try:
+                    decoded = json.loads(v)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(decoded, list) and all(
+                    isinstance(item, str) for item in decoded
+                ):
+                    data[field] = decoded
         return data
 
     def all_paths(self) -> list[str]:

@@ -5,7 +5,7 @@ import json
 from ollama import ChatResponse, Message
 
 from agent_on_duty import pipeline
-from agent_on_duty.agent.react import RunStatus, Verifier
+from agent_on_duty.agent.react import ReadArgs, RunStatus, Verifier
 from agent_on_duty.extraction.extract import OCRStatus, extract_package
 
 
@@ -107,3 +107,56 @@ def test_ocr_failure_is_visible_on_verification_record(packages, library, tmp_pa
     assert run.ocr_metrics["ocr_failed_pages"] == 1
     assert run.ocr_metrics["documents_affected_by_ocr_failures"] == 1
     assert any("OCR evidence is incomplete" in note for note in run.notes)
+
+
+def test_read_args_json_array_string_paths():
+    args = ReadArgs(paths='["invoice.md", "purchase_order.md"]')
+    assert args.all_paths() == ["invoice.md", "purchase_order.md"]
+
+
+def test_read_args_json_array_string_path():
+    args = ReadArgs(path='["invoice.md", "goods_receipt.md"]')
+    assert args.all_paths() == ["invoice.md", "goods_receipt.md"]
+
+
+def test_read_args_scalar_and_list_preserved():
+    assert ReadArgs(path="invoice.md").all_paths() == ["invoice.md"]
+    assert ReadArgs(
+        paths=["invoice.md", "purchase_order.md"]
+    ).all_paths() == ["invoice.md", "purchase_order.md"]
+
+
+def test_read_args_dictionary_normalisation_preserved():
+    args = ReadArgs(
+        paths={
+            "invoice": "invoice.md",
+            "other": ["purchase_order.md", "goods_receipt.md"],
+        }
+    )
+    assert args.all_paths() == [
+        "invoice.md", "purchase_order.md", "goods_receipt.md"
+    ]
+
+
+def test_read_args_malformed_json_preserved():
+    raw = '["invoice.md"'
+    args = ReadArgs(paths=raw)
+    assert args.paths == raw
+    assert args.all_paths() == [raw]
+
+
+def test_read_args_mixed_type_json_preserved():
+    raw = '["invoice.md", 123]'
+    args = ReadArgs(path=raw)
+    assert args.path == raw
+    assert args.all_paths() == [raw]
+
+
+def test_read_args_combined_five_file_limit():
+    args = ReadArgs(
+        paths='["a.md", "b.md", "c.md", "d.md"]',
+        path='["e.md", "f.md"]',
+    )
+    assert args.all_paths() == [
+        "a.md", "b.md", "c.md", "d.md", "e.md"
+    ]
