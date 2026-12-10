@@ -6,7 +6,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ValidationError
 
+from agent_on_duty.extraction.check import reconcile_ocr_page
 from agent_on_duty.extraction.extract import DocType, OCRStatus
+from agent_on_duty.schemas import Flag
 
 
 class EvidenceReason(BaseModel):
@@ -33,23 +35,27 @@ def read_verdict(payload):
     return unknown_evidence()
 
 
-def _matches_submission(submitted, record):
-    def line_key(item, quantity, price, total):
+def _matches_submission(submitted, record, retrieved):
+    def line_key(item, quantity, price, total, page):
         return item, Decimal(str(quantity)), None if price is None else Decimal(str(price)), (
             None if total is None else Decimal(str(total))
-        )
+        ), page
 
     try:
         submitted_lines = Counter(line_key(line["item_no"], line["quantity"], line.get("unit_price"),
-                                           line.get("line_total")) for line in submitted.get("lines", ()))
-        original_lines = Counter(line_key(line.item_no, line.quantity, line.unit_price, line.line_total)
-                                 for line in record.lines)
-        submitted_charges = Counter((charge["label"], Decimal(str(charge["amount"])))
+                                           line.get("line_total"), line["page"])
+                                  for line in submitted.get("lines", ()))
+        original_lines = Counter(line_key(line.item_no, line.quantity, line.unit_price, line.line_total,
+                                          line.source.page) for line in record.lines)
+        submitted_charges = Counter((charge["label"], Decimal(str(charge["amount"])), charge["page"])
                                     for charge in submitted.get("surcharges", ()))
-        original_charges = Counter((charge.label, charge.amount) for charge in getattr(record, "surcharges", ()))
+        original_charges = Counter((charge.label, charge.amount, charge.source.page)
+                                   for charge in getattr(record, "surcharges", ()))
     except (TypeError, KeyError, InvalidOperation):
         return False
-    return submitted_lines == original_lines and submitted_charges == original_charges
+    return (submitted_lines == original_lines and submitted_charges == original_charges
+            and all((submitted["document"], key[-1]) in retrieved
+                    for key in (*submitted_lines, *submitted_charges)))
 
 
 def assess_evidence(run, package, check, completeness, *, linked_contract_ids=()):
@@ -74,10 +80,11 @@ def assess_evidence(run, package, check, completeness, *, linked_contract_ids=()
             uncertain = True
             add("EXTRACTION_CHECK_FAILED", None if item.document == "-" else item.document)
 
+    retrieved = {(item["document"], item["page"]) for item in run.retrieved_evidence}
     for item in completeness:
         submitted = run.submitted.get(item.name, {})
         if item.ok and (submitted.get("document") != item.document or (
-            run.mode == "research" and not _matches_submission(submitted, package.get(DocType(item.name)).record)
+            run.mode == "research" and not _matches_submission(submitted, package.get(DocType(item.name)).record, retrieved)
         )):
             uncertain = True
             add("REQUIRED_SUBMISSION_UNVERIFIED", item.document)
@@ -122,6 +129,8 @@ def assess_evidence(run, package, check, completeness, *, linked_contract_ids=()
                 ):
                     unreliable = True
                     add("REQUIRED_OCR_LOSS", name, number)
+                    if kind in (DocType.INVOICE, DocType.PURCHASE_ORDER, DocType.GOODS_RECEIPT):
+                        add("OCR_RECONCILIATION_UNREADABLE", name, number)
                 else:
                     uncertain = True
                     add("OCR_RELEVANCE_UNCERTAIN", name, number)
@@ -132,6 +141,10 @@ def assess_evidence(run, package, check, completeness, *, linked_contract_ids=()
                     # rows and control totals still use the native PDF word layer.
                     uncertain = True
                     add("OCR_STRUCTURED_VALUES_UNVERIFIED", name, number)
+                    document = documents.get(name)
+                    page_text = next((p for p in document.pages if p.page == number), None) if document else None
+                    if page_text is not None:
+                        add(f"OCR_RECONCILIATION_{reconcile_ocr_page(document, page_text)}", name, number)
             elif status not in (OCRStatus.NOT_REQUIRED, OCRStatus.SUCCEEDED):
                 uncertain = True
                 add("OCR_STATUS_UNKNOWN", name, number)
@@ -142,13 +155,18 @@ def assess_evidence(run, package, check, completeness, *, linked_contract_ids=()
     for finding in findings:
         for ref in finding.evidence:
             doc = documents.get(ref.document)
-            # Research submissions may give every row the first retrieved page.
-            # Only trust a multipage row citation that matches extracted provenance.
-            ambiguous_row = (run.mode == "research" and doc is not None and doc.record is not None
-                             and len(doc.pages) > 1 and not any(
-                                 line.item_no == finding.item_no and line.source == ref for line in doc.record.lines
-                             ))
-            if (ref.document, ref.page) not in readable or ambiguous_row:
+            unsupported = False
+            if run.mode == "research":
+                unsupported = (ref.document, ref.page) not in retrieved
+                if doc is not None and doc.record is not None:
+                    if finding.flag == Flag.SURCHARGE:
+                        supported = any(charge.source == ref and charge.amount == finding.amount
+                                        for charge in getattr(doc.record, "surcharges", ()))
+                        unsupported |= not supported
+                    elif len(doc.pages) > 1:
+                        unsupported |= not any(line.item_no == finding.item_no and line.source == ref
+                                               for line in doc.record.lines)
+            if (ref.document, ref.page) not in readable or unsupported:
                 uncertain = True
                 add("FINDING_SUPPORT_UNVERIFIED", ref.document, ref.page)
     for clause in run.cited_clauses:

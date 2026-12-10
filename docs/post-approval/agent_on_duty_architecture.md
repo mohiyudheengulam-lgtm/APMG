@@ -1,10 +1,12 @@
 # Agent on Duty — Section 5 architecture and limitations
 
-**Individual contribution:** Human-supervised post-verification workflow | **Status:** Implemented and verified on synthetic workstation cases through A35 | **Updated:** 2026-12-07
+**Individual contribution:** Human-supervised post-verification workflow | **Status:** Verified through A38 for the retained Stream A scope | **Updated:** 2026-12-08
+
+**Current session status (2026-12-09):** Stream A A38/M6 remains VERIFIED for the retained MVP scope and PR #10 is merged. Stream B B1–B5 implementation, testing and publication scopes are complete; B5 commit `30b409e2467cdd8fd26e10d05379b53fb0f33402` is published and PR #11 was created. Review/merge, B6 live acceptance and successful OCR recognition, and B7 final integration/handover remain OPEN. Earlier “remaining Stream B work” and pending coordination statements below are dated technical context, not a newer status. See the [end-of-session checkpoint](agent_on_duty_progress.md#2026-12-09--end-of-session-checkpoint).
 
 ## 5.1 System boundary
 
-The existing team pipeline reads procurement PDFs, links relevant contracts, and produces an audited recommendation. The individual contribution begins when that recommendation is saved under a workstation verification ID. A named human manager makes the decision. Deterministic local services then record the financial outcome and, for rejected invoices, manage the supplier report through a separate human dispatch attestation. Downstream execution uses stored findings, references, decisions and confirmations. It makes no retrieval or model calls.
+The existing team pipeline reads procurement PDFs, links relevant contracts, and produces an audited recommendation. The Stream A workflow begins when that recommendation is saved under a workstation verification ID. Section 5.6 describes the Area 2 contribution at the extraction and evidence boundary. A named human manager makes the decision. Deterministic local services then record the financial outcome and, for rejected invoices, manage the supplier report through a separate human dispatch attestation. Downstream execution uses stored findings, references, decisions and confirmations. It makes no retrieval or model calls.
 
 ```mermaid
 flowchart LR
@@ -38,7 +40,7 @@ flowchart LR
 
 ## 5.2 Decision, report and dispatch lifecycle
 
-A saved workstation verification in manager review is eligible for one final invoice decision. Approval requires a finished verification and a recommendation. Failed and step-limited runs support reasoned rejection or override. A manager supplies a reviewer name and selects approval, rejection or override. Authorization requires manager-confirmed supplier, invoice, exact decimal payable amount, currency and an evidence reference. A flagged approval and an override require written justification. Rejection records a payment block. A finished verification with a consistent stored recommendation containing at least one schema-valid finding follows the report path. Other rejections retain the REJECTED decision and enter INTERNAL_REVIEW with only a block intent. Override records a payment hold on the internal review path. Block and hold carry no payable amount.
+A saved workstation verification in manager review is eligible for one final invoice decision. Approval requires a finished verification, a recommendation and a saved RELIABLE evidence verdict. Failed and step-limited runs support reasoned rejection or override. A manager supplies a reviewer name and selects approval, rejection or override. Authorization requires manager-confirmed supplier, invoice, exact decimal payable amount, currency and an evidence reference. A flagged approval and an override require written justification. Rejection records a payment block. A finished verification with a consistent stored recommendation containing at least one schema-valid finding follows the report path. Other rejections retain the REJECTED decision and enter INTERNAL_REVIEW with only a block intent. Override records a payment hold on the internal review path. Block and hold carry no payable amount.
 
 ```mermaid
 stateDiagram-v2
@@ -130,3 +132,41 @@ Batch 4C retains the workstation-only evidence verdict and index namespace. Rema
 ### Batch 5B review findings
 
 The workstation evidence assessor uses existing package and library linkage plus recorded OCR provenance. Required missing or ambiguous agreement evidence leaves the verdict uncertain. It does not change benchmark selection or retrieval settings. The verification list exposes the saved evidence status so the default Approvals filter can include unflagged cases that need review.
+
+### Stream B research-mode provenance
+
+The workstation verifies each submitted item identifier and its quantity, price and total against one structured row in the identified document. Surcharges match by printed label and amount. Path A requires all native text chunks for the matched physical page to have been retrieved. Path B uses the physical page metadata of the rendered structured rows. Coverage from the current model response becomes eligible on the next response. Ambiguous matches and uncovered pages fail submission. Research records carry row and charge pages through calculator inputs and saved submission evidence. Disallowed surcharge findings cite the invoice charge page and the separately retrieved contract clause page.
+
+The workstation verdict verifies the submitted references against the structured records and retrieval evidence before the existing workflow gates use it. Partial Path A pages and records lacking structured evidence can require internal review. OCR reconciliation remains B2. The benchmark submission path and corpus retain their existing behavior.
+
+### B1 review before B2
+
+Path A's full-page chunk check conflates missing row evidence with missing unrelated page content. Path B exposes row fields together in one structured concept. Both use a private extracted package to validate submissions. That package can corroborate or veto a match, including by detecting duplicates on unretrieved pages. It cannot itself satisfy the retrieval coverage gate. Review a common row-level acceptance rule grounded in retrieved text or structured rows, with offline extraction reserved for corroboration and ambiguity checks. Keep benchmark settings frozen.
+
+### B1 correction and B2 OCR cross-check
+
+Both workstation paths now require complete row evidence on the matched physical page. Path A looks for a geometric native-row witness, or an explicit same-line row, in a retrieved chunk. Path B requires the rendered citation with the complete matching row or charge. Page metadata by itself supplies no row coverage. Private extraction ties the row to typed values and can veto ambiguous attribution. The benchmark entry point retains its existing behavior.
+
+B2 compares explicit OCR item-and-value rows, surcharge labels and amounts, and applicable printed net, VAT and gross against structured evidence and control checks. Reconciliation reasons identify the physical page and classify it as reconciled, partial, conflicting or unreadable. An ambiguous number, duplicate row, split association or missing corroboration keeps the evidence partial. Printed totals are used as controls and are never filled from arithmetic. OCR-only PDFs without independently usable structured rows remain partial. Even agreement leaves successful OCR uncertain because text agreement does not independently establish accuracy. Assisted preloading and research retrieval keep their separate roles.
+
+## 5.6 Area 2 extraction and evidence architecture
+
+### Extraction and physical provenance
+
+The workstation starts with procurement PDFs and any linked agreement or purchasing guideline. PyMuPDF reads the native word layer and page text. Document classification identifies the invoice, purchase order and goods receipt. Table extraction uses physical word positions and column labels to associate item identifiers with quantities, prices and line totals. The printed-total check reads labeled values and compares them with the structured lines, surcharges and applicable VAT arithmetic. Totals absent from the source remain absent. The typed records retain original document filenames and one-based physical pages for rows and charges. Record order and concept filenames do not determine citation pages.
+
+### Pipeline and retrieval integration
+
+The workstation pipeline checks for one usable typed record of each required kind. Assisted mode preloads those records when the extraction checks pass. If they fail, verification falls back to research with a diagnostic. In research mode the verifier requires row-level evidence from prior retrieval. Path A searches physical-page chunks in a FAISS index. The full row must be visible within a returned fragment, supported by a native geometric-row witness or an explicit same-line row. The rest of the physical page can be omitted. Path B reads OKF concepts and requires the returned rendering to show the matching item and values or surcharge and amount with its physical page. Concept page metadata alone cannot support a submission. Private extraction can corroborate a match or expose duplicates and conflicts. The retrieved row remains necessary. The calculator carries those references into findings, with separate invoice and governing-clause citations for surcharges.
+
+### OCR reconciliation and reliability
+
+Pages without native text enter the local OCR fallback when image or drawing content is present. Tesseract runs on a 300 DPI raster using page segmentation mode 6. The pipeline retains physical page, text and explicit OCR status. It distinguishes engine failure or unavailability from a blank page. The workstation compares explicit same-line OCR item/value rows, surcharge labels and amounts, and applicable printed controls with same-page structured evidence and document-level arithmetic where applicable. It records reconciled, partial, conflicting or unreadable results. Plain OCR text may lack column geometry or independent structured corroboration. OCR-only rows in that condition remain partial. Missing or ambiguous values are not manufactured, and successful recognition or matching values alone cannot establish source accuracy.
+
+The workstation persists the recommendation, references, OCR diagnostics and reliability verdict through its dedicated writer. Required unreadable OCR is unreliable. Required successful OCR stays uncertain without independent accuracy evidence. Ambiguous contract applicability, unsupported submissions or citations, and missing evidence continue to prevent a reliable verdict. The persisted verdict gates payment authorization and creation of new supplier drafts. Reasoned human review remains available. The frozen benchmark retains its own retrieval behavior, index namespace and store identity.
+
+### Validation limits
+
+The B3 backend suite and deterministic extraction and calculator checks passed. The live research matrix did not establish recommendation or authorization acceptance. The observed 100-second timeout was imposed by the test harness, not an established application timeout. Fallback-model runs were smoke tests only: Path A stopped before submission and Path B exhausted its turns on malformed read arguments. Live research acceptance remains inconclusive. Successful OCR-engine recognition remains unverified because Tesseract was unavailable. The existing mixed fixture demonstrated the application's missing-engine behavior and saved safeguards. Source geometry, repeated rows, unsupported layouts and lack of independent OCR corroboration can all limit automation. See the [B3 evidence](agent_on_duty_evaluation.md#batch-b3-integrated-regression-and-workstation-smoke-tests) and [B4 blocker assessment](agent_on_duty_evaluation.md#batch-b4-blocker-assessment).
+
+The existing mixed-invoice fixture root for teammate testing is `%TEMP%\aod-b3-14f0a822ccce4cc08fff0fd7909ebe47`; locating and verifying the fixture is the next unfinished task. Do not infer successful OCR recognition from the prior missing-engine safeguard.

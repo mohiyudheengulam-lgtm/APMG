@@ -1,6 +1,6 @@
 # Agent on Duty --- Individual development plan
 
-**Version:** 1.2 | **Updated:** 2026-12-07 | **Owner:** Sara | **Status:** Team-approved MVP implemented and verified on synthetic workstation cases through A35. Integrated benchmark and handover remain pending.
+**Version:** 1.3 | **Updated:** 2026-12-09 | **Owner:** Sara | **Status:** Stream A MVP retained scope verified through A38/M6 and PR #10 merged. Stream B B1–B5 implementation, testing and publication scopes completed; B5 PR #11 review/merge, B6 live/OCR acceptance and B7 final integration/handover remain open. See the dated [current session checkpoint](agent_on_duty_progress.md#2026-12-09--end-of-session-checkpoint) for authoritative current status; earlier snapshots below are historical.
 
 ## Objective and scope
 
@@ -68,7 +68,7 @@ See the progress log for current task status. IDs are permanent. Dependencies in
 
 ## Milestone exit criteria
 
-M1 requires documented baseline and policies plus the A05 runtime baseline. M2 requires durable local actions. M3 requires approved report export and recorded manual dispatch. A20 verified this exit criterion through a synthetic local lifecycle with a separate simulated dispatch attestation. See the [progress log](agent_on_duty_progress.md) for results. M4 requires persistent verification status and workflow history. A26 verified both through the full backend regression and a connected browser lifecycle. See the [A26 evidence](agent_on_duty_progress.md#2026-12-07--a26-and-m4-exit-verification). M5 is deferred. M6 requires regression evidence, demo and review-ready PR.
+M1 requires documented baseline and policies plus the A05 runtime baseline. M2 requires durable local actions. M3 requires approved report export and recorded manual dispatch. A20 verified this exit criterion through a synthetic local lifecycle with a separate simulated dispatch attestation. See the [progress log](agent_on_duty_progress.md) for results. M4 requires persistent verification status and workflow history. A26 verified both through the full backend regression and a connected browser lifecycle. See the [A26 evidence](agent_on_duty_progress.md#2026-12-07--a26-and-m4-exit-verification). M5 is deferred. M6 is **VERIFIED** for the retained MVP scope. A38 is **VERIFIED**. The regression, demo and merged PR evidence is recorded in the [evaluation](agent_on_duty_evaluation.md#stream-a-closure). A36 remains **DEFERRED**.
 
 ## Evaluation protocol
 
@@ -83,3 +83,9 @@ Do not renumber A01--A38 or M1--M6. Add approved scope changes with new IDs and 
 Start feature/sara/post-approval-actions from `7e8e9a91be6faf44eeb8f07bc2708a75d01def6c` after Sara authorizes A05. Preserve fix/incomplete-verification and its three commits. Review those commits after Navya’s OCR merge and publish separately through feature/sara/extraction-page-refs only with Sara’s authorization. Coordinate any post-approval rebase after both Area 5 and Navya merge and obtain separate authorization for it.
 
 The shared destination is `docs/post-approval/`. The plan, progress and business workflow belong in one separate documentation commit. Keep agent_on_duty_instructions.md local and untracked. The M2 checkpoint moved the three shared documents here. The local instructions remain in `docs/discrepancy_resolution/`.
+
+## Current status — 2026-12-09
+
+This status supersedes earlier plan-header and milestone-summary snapshots where they describe later work as pending. Stream A A38 and M6 are VERIFIED for the retained MVP scope; PR #10 is merged. A27–A33, A36 and M5 remain DEFERRED. Stream B B1–B5 are completed within their documented implementation, testing and publication scopes. B5 commit `30b409e2467cdd8fd26e10d05379b53fb0f33402` is published on `fix/sara/readargs-json-array`; PR #11 was created. PR review and merge, B6 live acceptance and successful OCR recognition, and B7 final integration and handover remain OPEN. Integrated live research acceptance is inconclusive; B3 fallback-model runs were smoke tests, and the 100-second timeout was a test-harness limit, not an established application timeout.
+
+The December 9 migration checkpoint records independent local Git/worktree recovery, preserved original and backup, B5 post-migration targeted results (23 passed in 10.02 s), Stream B backend results (339 passed, one warning, in 91.45 s), and the Codex limitation: Git/file operations work, while Microsoft Store-based Python execution in Codex remains unresolved. Run Python tests manually in PowerShell. Section 5 review target: December 10; individual handover deadline: December 15; final demonstration: December 22. Synchronization of the updated documents to the ChatGPT project remains pending upload.

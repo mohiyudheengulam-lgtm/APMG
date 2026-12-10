@@ -1,6 +1,6 @@
 # Agent on Duty — synthetic demo and handover
 
-**A38 IN_PROGRESS · 2026-12-07**
+**A38 VERIFIED · M6 VERIFIED for the retained MVP scope · 2026-12-08**
 
 Feature branch `feature/sara/post-approval-actions`. Published M4 checkpoint `02f8e15da804b5f44d3826b36ca36ba38dd26301`. The A35 assertion, initial evaluation, architecture and demo were published in the individual candidate. The integration snapshot is recorded below.
 
@@ -197,4 +197,234 @@ Batch 5B closes the local contract-applicability and queue findings. Required ev
 
 ### Published candidate and teammate follow-up
 
-Batch 5C published commit af53acd65278f0a18c6e46724544a400b7bec2f8 as the head of open PR #10. The local follow-up addresses the Approvals refresh-warning comment and clarifies the clean demo in the five-minute guide. If the outcomes reload fails after a commitment, remain on Approvals and follow the refresh warning or the verification link. The existing decision and ledger/report actions remain saved. See the [follow-up evaluation](agent_on_duty_evaluation.md#a38-teammate-review-follow-up) for commands and results. A38 and M6 remain IN_PROGRESS.
+Batch 5C published commit af53acd65278f0a18c6e46724544a400b7bec2f8 as the head of open PR #10. The local follow-up addresses the Approvals refresh-warning comment and clarifies the clean demo in the five-minute guide. If the outcomes reload fails after a commitment, remain on Approvals and follow the refresh warning or the verification link. The existing decision and ledger/report actions remain saved. See the [follow-up evaluation](agent_on_duty_evaluation.md#a38-teammate-review-follow-up) for commands and results. At that checkpoint, A38 and M6 were IN_PROGRESS.
+
+### Stream A closure and Stream B handover
+
+PR #10 merged at a419f379eb4476f8026f1ad3fbdea6f18492184f. Use that commit for the integrated Stream A demo. The [evaluation](agent_on_duty_evaluation.md#stream-a-closure) records the source-tree comparison and separate test snapshots. Stream B starts on feature/sara/extraction-page-refs from this merge. M5 and A36 remain DEFERRED.
+
+## Stream B team meeting summary
+
+The regression is green and the two native-text seeds match ground truth on extraction and independent calculator checks. Live research acceptance is open. The saved four-case matrix produced no recommendation or reliable clean case. Successful real OCR recognition is blocked on the B3 workstation. The missing-engine safeguard passed. [Evidence and diagnosis](agent_on_duty_evaluation.md#batch-b4-blocker-assessment)
+
+| Owner | Decision needed | Acceptance still to run |
+| --- | --- | --- |
+| Mohi and Navya | Approve or revise the workstation-only Path B JSON-array compatibility proposal. | Replay the saved call and cover scalar, list, mapping, invalid input, file cap, path resolution and unchanged non-workstation behavior. Confirm correct physical citations. |
+| Allen and Rishiktha | Agree on an existing responsive local Ollama host and matched model and retrieval settings for the next workstation matrix. | Finish both seeds on both paths and compare citations, calculator, recommendation and saved verdict against ground truth. For a live RELIABLE clean case, verify one exact local authorization and duplicate protection. |
+| Navya and Sara | Identify an existing workstation with usable Tesseract and language data. | Run real OCR on the isolated mixed invoice. Verify text and control totals against the PDF, physical page and reconciliation status, and retained authorization and report safeguards. |
+
+The [report architecture](agent_on_duty_architecture.md#56-area-2-extraction-and-evidence-architecture) is ready for Section 5 review. A38 and M6 remain VERIFIED for merged Stream A. M5 and A36 remain DEFERRED. Shared changes and publication await review.
+## 2026-12-09 — Stream B team decisions and B5 handover
+
+### Updated team agreement
+
+The workstation-only Path B JSON-array compatibility proposal from B4 is superseded by the team-approved shared correction in `ReadArgs._normalise()`.
+
+Mohi and Navya agreed that the correction should apply to the Path B read tool in research and assisted modes and be reviewed through a separate small PR against main before the official benchmark freeze.
+
+### B5 delivery status
+
+| Item | Status |
+| --- | --- |
+| Shared normalization implementation | VERIFIED locally |
+| Seven new regression tests | VERIFIED |
+| Targeted regression suite | 23 passed in 64.83 s |
+| Final Git scope and whitespace review | VERIFIED |
+| Commit and branch publication | VERIFIED — `30b409e2467cdd8fd26e10d05379b53fb0f33402`; remote branch matched |
+| Pull request creation | COMPLETE — [PR #11](https://github.com/mohiyudheengulam-lgtm/APMG/pull/11) |
+| Teammate PR review | OPEN |
+| Merge | OPEN |
+| Integrated Stream B live acceptance | OPEN |
+| Successful real OCR acceptance | OPEN |
+
+Branch: `fix/sara/readargs-json-array`
+
+Baseline: `a419f379eb4476f8026f1ad3fbdea6f18492184f`
+
+The separate B5 PR is restricted to:
+
+- `src/agent_on_duty/agent/react.py`
+- `tests/test_agent.py`
+
+The commit message is `fix: normalize JSON-array read tool arguments`. It contains exactly two files, 64 insertions and 3 deletions. Staged and committed whitespace checks passed; the local working directory was clean after commit. The authorized push succeeded, the remote feature branch matched the local commit, and remote `main` remained at `a419f379eb4476f8026f1ad3fbdea6f18492184f` immediately after push. No tests were run during publication. The existing post-migration targeted regression evidence is 23 passed in 10.02 s.
+
+The correction handles JSON arrays encoded as strings in both `paths` and `path`, while preserving existing normalization and the combined five-file limit.
+
+No additional dependencies or benchmark configuration changes were introduced.
+
+Detailed test evidence is available in the [B5 evaluation](agent_on_duty_evaluation.md#batch-b5-shared-readargs-normalization).
+
+### Remaining responsibilities
+
+| Owner | Next action |
+| --- | --- |
+| Sara | Coordinate review and integration of published PR #11; provide the existing mixed OCR fixture and complete Stream B documentation. |
+| Mohi and Navya | Review the shared normalization correction and coordinate integration before benchmark freeze. |
+| Team Mac workstation operator | Run the agreed four-case live sanity matrix with the benchmark model and matched settings. Return audit JSONs and timings. |
+| Navya and Sara | Coordinate successful real OCR validation using Tesseract and the existing mixed-invoice fixture. |
+| Rishiktha | Coordinate Path A evidence and calculator citation review. |
+| Allen | Coordinate benchmark isolation, evidence review and the final agreed main commit for official bench1. |
+
+### Live verification handoff
+
+The agreed functional matrix uses `seed_01_packaging_fasteners` and `seed_02_electronic_components` through both Path A and Path B in research mode.
+
+Use `qwen3:1.7b`, `nomic-embed-text`, the existing benchmark options and the agreed Mac environment settings.
+
+Use a separate non-bench1 tag. These sanity checks are not the official comparative benchmark.
+
+The previous fallback smoke runs did not establish completed recommendations or reliable clean cases. Their test-harness timeouts and fallback model substitution must not be interpreted as official benchmark outcomes.
+
+Final Stream B acceptance requires testing the integrated B1/B2/B5 candidate, not only the isolated B5 correction.
+
+### Known blockers
+
+- Codex Git and file command execution in the restored local workspace is available. The Microsoft Store-based Python environment still fails when launched through Codex; use manual PowerShell for Python tests.
+- B5 was completed manually in VS Code and PowerShell.
+- The existing shared Git maintenance lock remains untouched.
+- Teammate review and merge of B5 PR #11 remain pending.
+- Successful live verification and real OCR recognition remain pending.
+
+### Handover and benchmark freeze
+
+Complete individual development, integration testing and handover by 2026-12-15.
+
+Coordinate benchmark-affecting changes before Allen starts official bench1. Freeze one agreed main commit and preserve the benchmark configuration and dataset.
+
+Do not claim live acceptance based only on deterministic regression results.
+
+The report architecture in Section 5.6 remains ready for team review.
+
+A38 and M6 remain VERIFIED for the merged Stream A scope. M5 and A36 remain DEFERRED. B5 local implementation, regression and branch publication are VERIFIED; PR creation is complete. Teammate review, merge, Stream B live acceptance and successful OCR recognition remain OPEN.
+
+## 2026-12-09 — Local repository migration handover
+
+**Migration and development recovery: VERIFIED, with a documented Codex Python execution limitation.**
+
+### Workspaces
+
+All new locations are under `%USERPROFILE%\source`:
+
+| Location | Purpose | Branch |
+| --- | --- | --- |
+| `APMG-local` | Central Git repository; not a development workspace | — |
+| `APMG-local-readargs-fix` | Isolated B5 fix | `fix/sara/readargs-json-array` |
+| `APMG-local-stream-b` | Stream B development | `feature/sara/extraction-page-refs` |
+| `APMG-local-post-approval` | Preserved older development work | `feature/sara/post-approval-actions` |
+
+B5 and Stream B retain HEAD `a419f379eb4476f8026f1ad3fbdea6f18492184f`. Work in the matching development workspace; do not use the central repository as a worktree.
+
+### Environment setup and Codex workaround
+
+B5 and Stream B have independent Python environments. Their setup command was:
+
+~~~powershell
+uv sync --locked --offline --python 3.12.10 --group dev
+~~~
+
+This uses Python 3.12.10, pytest 9.2.0 and uv 0.13.1. `pyproject.toml` and `uv.lock` are unchanged. Workspace-specific imports were verified. A stale `PYTHONPATH` was cleared from the manual PowerShell session.
+
+Codex PowerShell and Git commands work in the new local B5 workspace. Python execution through the Microsoft Store-based 3.12.10 environment fails in Codex but works from manual PowerShell. Conventional Python 3.12.3 ran through Codex with exit code 0. The exact launcher/sandbox cause is not confirmed. Preserve the existing 3.12.10 environments. Use manual PowerShell for Python tests and Codex for targeted inspection, implementation and documentation. Defer further interpreter troubleshooting until after the December 15 deadline.
+
+The migration regression results are recorded in the [evaluation](agent_on_duty_evaluation.md#2026-12-09--local-repository-migration-and-development-recovery): B5 23 passed in 10.02 seconds; Stream B 339 passed with one existing Starlette deprecation warning in 91.45 seconds. Both workspaces passed `git diff --check`. Timing differences are operational observations, not controlled benchmark results.
+
+### Preservation and remaining work
+
+The verified backup is `%USERPROFILE%\source\APMG-backup-20261209-140510`. It contains a complete-history Git bundle, all six local branch tips, tracked-change binary patches, untracked documentation and a precautionary source copy. `git fsck` passed and all 19 compared files matched original SHA256 hashes. The original repository, worktrees and backups remain preserved; sandbox protection was not weakened. Do not delete or clean the original Google Drive repository or backup as part of this handover.
+
+The central repository's `origin` URL and standard fetch refspec match the original. No GitHub fetch, push, commit or merge was performed; remote access and push permission remain unverified. Ignored runtime databases, generated frontend assets and complete demonstration runtime state are not claimed as migrated.
+
+Next: coordinate teammate review and merge of B5 PR #11, complete B6 live verification and successful real OCR recognition, then finish B7 integration regression, documentation and handover. B5 local implementation, targeted regression and branch publication are VERIFIED; PR creation is complete. Review, merge, B6 live acceptance, successful OCR recognition and B7 integration/handover remain OPEN. Existing A01–A38 and M1–M6 statuses are unchanged. Keep the December 15 deadline in view.
+
+## 2026-12-09 — End-of-session handover checkpoint
+
+This checkpoint supersedes earlier summary statements in this handover that say B5 publication is pending or Codex command execution is blocked. Those statements remain historical; dated work and test evidence above are preserved.
+
+Current cross-document status: Stream A A38/M6 VERIFIED for the retained MVP scope; PR #10 merged. A27–A33, A36 and M5 remain DEFERRED. Stream B B1–B5 implementation, testing and publication scopes are complete. B6 live research and successful OCR acceptance, and B7 final integration and handover remain OPEN. The B3 live matrix is inconclusive; its 100-second timeout was a test-harness setting and fallback-model runs were smoke tests only.
+
+### Current refs, publication and completion
+
+| Work | Workspace | Branch and commit | Status |
+| --- | --- | --- | --- |
+| Stream B working tree | `%USERPROFILE%\source\APMG-local-stream-b` | `feature/sara/extraction-page-refs` at `a419f379eb4476f8026f1ad3fbdea6f18492184f` | Current unpublished Stream B changes preserved locally |
+| B5 fix | `%USERPROFILE%\source\APMG-local-readargs-fix` | `fix/sara/readargs-json-array` at `30b409e2467cdd8fd26e10d05379b53fb0f33402` | Published; PR #11 created; review and merge OPEN |
+| Central Git repository | `%USERPROFILE%\source\APMG-local` | Central repository, not a development workspace | Local repository/worktrees verified |
+| Older development work | `%USERPROFILE%\source\APMG-local-post-approval` | `feature/sara/post-approval-actions` | Preserved |
+
+Stream A A38/M6 remains VERIFIED for the retained MVP scope; PR #10 merged. A27–A33, A36 and M5 remain DEFERRED. Stream B B1–B5 implementation, test and publication scopes are complete. B5 commit `30b409e2467cdd8fd26e10d05379b53fb0f33402` contains exactly `react.py` and `test_agent.py`, 64 insertions and 3 deletions; checks passed, the working directory was clean after commit, push succeeded and remote feature ref matched. PR [#11](https://github.com/mohiyudheengulam-lgtm/APMG/pull/11) was created. Stream B working-tree changes have not been published.
+
+### Evidence and limitations
+
+- B5 post-migration targeted regression: 23 passed in 10.02 seconds. No tests were run during publication.
+- Stream B post-migration backend regression: 339 passed, one existing Starlette TestClient/httpx deprecation warning, in 91.45 seconds.
+- The independent local Git repository and restored worktrees were verified. The original repository and backup remain preserved.
+- Codex Git and file operations work. Microsoft Store-based Python execution inside Codex remains unresolved; run Python tests manually in PowerShell.
+- B3 live research acceptance is inconclusive. The 100-second timeout was set by the test harness, not the application. Fallback-model runs were smoke tests only.
+- Successful real OCR recognition, B6 live acceptance and B7 final integration/regression remain OPEN. No actual bank payment, email transmission or supplier dispatch is claimed; documented workflow evidence is local authorization/export and a separate human-confirmed dispatch simulation.
+
+### Resume here
+
+**Next unfinished task: locate and verify the existing synthetic B3 mixed-invoice OCR fixture for teammate testing.** Fixture root: `%TEMP%\aod-b3-14f0a822ccce4cc08fff0fd7909ebe47`.
+
+After that, coordinate PR #11 review and merge, integrate the approved fix with Stream B, perform live research and OCR acceptance, then complete final regression and handover. Teammate help is needed for PR review/merge, the agreed Mac research matrix and access to a Tesseract-enabled OCR workstation.
+
+Section 5 review target: December 10. Individual handover deadline: December 15. Final demonstration: December 22. ChatGPT project documentation synchronization is pending until these updated files are uploaded.
+## 2026-12-10 — B6 fixture and OCR handover
+
+### Fixture and saved evidence
+
+The synthetic mixed invoice is at `%TEMP%\aod-b3-14f0a822ccce4cc08fff0fd7909ebe47\mixed-ocr`. Its PDF copies are included in `%TEMP%\AOD-B6-OCR-Handover\fixtures`. See `SHA256SUMS.txt`, `GROUND_TRUTH.md` and `README.md` in that package. The PO and goods receipt match the seed documents exactly by hash. The invoice is augmented, so it intentionally differs from the original seed. Expected added page content: `OCR row TEST-010 2 12.00 24.00`, `Net 24.00`. Native invoice controls remain RE-2026-10457, net 3685.10, VAT 700.17, gross 4385.27 EUR.
+
+The saved B3 result identifies page 1 native and page 2 image-only; Tesseract was absent and page 2 was skipped, producing UNRELIABLE evidence. The relevant prior gate script/result are copied as historical scripted evidence. This verifies the missing-engine safeguard only. The current session did not independently verify PDF structure or page-2 appearance because the Python interpreter/PyMuPDF were unavailable; Navya must confirm these on the OCR workstation as part of the run. No OCR success is claimed.
+
+### Navya acceptance run and return package
+
+Use the exact commands and disposable-storage setup in the package README from the repository root on the same OCR-enabled machine used for demo/rehearsal. Record OS, branch and exact commit, Python, Tesseract version/languages/executable, model configuration and all three hashes. Run actual application extraction and preserve raw OCR, structured extraction, page provenance/status, printed totals, reconciliation reasons and saved evidence verdict. Exercise the real backend authorization/report guards with isolated storage; successful OCR must not itself authorize payment. Confirm reasoned rejection remains possible and unauthorized supplier report creation is blocked. Label any scripted model separately from real OCR and live LLM results. Return the complete output folder and any failure trace; do not send confidential material (fixtures are synthetic).
+
+### Integration and remaining status
+
+The teammate-reported main commit `0af83e7` and 334-test / 24-package results are not independently verified. B1/B2 functionality remains unpublished in the Stream B feature branch, so main alone cannot establish complete Stream B acceptance. Coordinate integration before final candidate acceptance. B6 successful OCR and live research matrix remain OPEN; B7 final integration, regression and handover remain OPEN. Do not mark B6 VERIFIED until both acceptance evidence sets are collected.
+
+### Finalized portable archive — 2026-12-10
+
+Transfer the reviewed package as `%USERPROFILE%\source\AOD-B6-OCR-Handover.zip` (SHA256 `DF03FAF808D35FCDBAC4CF0CB5741CA252786F622539E2493369DDB61CA0354D`). Archive inspection found exactly 13 entries: three synthetic PDFs; README, ground truth and fixture manifest; three portable scripts; and selected historical B3 creation/gate scripts and results. No credentials, confidential documents, databases, caches or environments are included. The README now distinguishes missing-engine history from successful-OCR acceptance and gives Windows/macOS commands with isolated output, index and database homes. `fixture_integrity.py` checks the two-page/native-text/image conditions and writes a local page-2 render. `successful_ocr_backend_gate.py` evaluates the actual current verdict after requiring successful physical page-2 OCR, then verifies backend safeguards using a scripted finish-only model; it is not live LLM evidence.
+
+The scripts passed syntax compilation. Local PDF inspection and rendering remain pending because the available Python lacks PyMuPDF; no installation or OCR run was attempted. Navya should run the fixture-integrity, extraction and backend commands on the OCR-enabled demo workstation and return environment details, rendered page 2, structured/raw outputs, verdict and isolated ledger/report outcomes. Successful OCR and live research acceptance remain outstanding; B6 is not VERIFIED. B1/B2 integration is still needed for full Stream B acceptance.
+
+## 2026-12-10 — B7.2–B7.3 integration candidate
+
+The original workspace remains on `feature/sara/extraction-page-refs` at `a419f379eb4476f8026f1ad3fbdea6f18492184f` with the same 14 unstaged files. All 14 SHA256 hashes matched after integration. The verified reverse-applicable patch is `%USERPROFILE%\source\APMG-local-stream-b-B7.1-preserve.patch`, SHA256 `C5393348A8151BAC136725FFAB007EA3ED687731C746DF4751FF30C540BB8E42`.
+
+Fetched main at `0af83e7b0e1aeed60dfef9da5a48ccc56cb2a155`. The uncommitted candidate is in `%USERPROFILE%\source\APMG-local-stream-b-integration` on `feature/sara/stream-b-integration-20261210` at that base. Reviewed hunks for six production files, two test files and six documentation files applied cleanly. The B1/B2 hunks in react.py, extract.py and pipeline.py occupy separate sections from the upstream changes. The preservation patch has no ReadArgs normalization hunk. The single shared B5 normalizer, upstream tests, OCR language selection, document-type fallback and cache version 2 remain in place. Benchmark inputs and settings are unchanged.
+
+The project venv launcher exited 101 before importing Python modules. Targeted tests and full regression are pending. Use the existing original workspace venv from the integration root, set PYTHONPATH to the integration src and verify module paths, then run the B1/B2 targeted validation set above/in the evaluation plus tests/test_ocr_language_and_read_args.py using a fresh temporary AOD_HOME and pytest basetemp. Run the full tests directory only after targeted tests pass, with a second fresh AOD_HOME and basetemp. Retain the output, versions, timings and warnings. The reported upstream 334 tests and 24-package comparison remain teammate evidence.
+
+B6 real OCR and live research acceptance remain pending on the combined candidate. Use the validated B6 archive and record the eventual candidate commit once authorized and created. B7 and publication remain pending. Review implementation and tests together, then review the documentation separately before authorizing commits and a feature branch PR.
+
+## 2026-12-10 — B7.4 candidate review
+
+Implementation and regression are complete for the tested candidate on feature/sara/stream-b-integration-20261210, based on 0af83e7b0e1aeed60dfef9da5a48ccc56cb2a155. The developer ran the suites in the existing PowerShell environment with Python 3.12.10 (64-bit AMD64) and pytest 9.2.0. PYTHONPATH and the verified imports for agent_on_duty, pipeline, evidence, react, check, extract and path_b resolved to integration src. Each suite used a separate temporary AOD_HOME and pytest basetemp.
+
+The saved logs under %TEMP%\aod-b7-ce0fa44d760e410b9c16e792d5c58fc2 corroborate 166 passed in targeted/pytest.log (33.04 s, developer-reported wall time 34.3462973 s) and 356 passed in full/pytest.log (84.20 s, wall time 85.2625543 s). Both exited successfully with zero failures, one skip and one StarletteDeprecationWarning about httpx with starlette.testclient. The warning remains a dependency maintenance item. The 339 passes were the prior Stream B baseline. The 334 passes and unchanged extraction across 24 packages were teammate-reported main evidence. These counts do not measure benchmark accuracy.
+
+The skipped test is test_ocr_language_and_read_args.py::test_mixed_invoice_keeps_native_text_and_ocr_page_evidence. It skips if Tesseract is unavailable or if the German language pack is unavailable. The logs omit the exact reason. Use pytest -rs on that node alone in the original test environment to distinguish the two conditions. Real OCR and live research acceptance remain outstanding.
+
+Final review confirmed the original HEAD and 14 file hashes, the single shared B5 normalization, upstream OCR and cache changes, and unchanged benchmark inputs and settings. The reviewed diff is confined to the six B1/B2 modules, two test files and six documentation files. Publication requires authorization for the implementation and test commit, the documentation commit, and the feature branch push and PR. Supply the published candidate SHA to Navya with the existing B6 handover archive. Overall B6 and B7 remain open.
+
+## B7.4 publication preparation
+
+Implementation commit: 814ab6f3910261bdd7f0bec24b2029d0c3805179. Base: 0af83e7b0e1aeed60dfef9da5a48ccc56cb2a155. Feature branch: feature/sara/stream-b-integration-20261210. The documentation commit is separate. Targeted regression passed 166 tests in 33.04 s and full regression passed 356 tests in 84.20 s, each with zero failures, one skip and the known Starlette httpx warning. One real mixed-invoice OCR test was skipped. The exact runtime skip reason was not captured; the test's documented skip conditions are unavailable Tesseract or unavailable German OCR language data. Publication, team review, successful real OCR and live research acceptance remain outstanding.
+
+## December 10 final publication and handover checkpoint
+
+Stream A's retained implementation scope remains VERIFIED. Stream B implementation, integration, regression and feature branch publication are complete within their tested scope. Git verification confirmed that feature/sara/stream-b-integration-20261210 tracks the published remote feature branch at 9286933bc770fefc5fa4db34aef49afcf6df8c37. The implementation commit is 814ab6f3910261bdd7f0bec24b2029d0c3805179 and the integration base is 0af83e7b0e1aeed60dfef9da5a48ccc56cb2a155. The integration worktree was clean before these local checkpoint edits.
+
+The developer confirmed creation of [PR #12](https://github.com/mohiyudheengulam-lgtm/APMG/pull/12), sending the teammate handover and delivering AOD-B6-OCR-Handover.zip. Team review and an approved merge remain pending. The archive SHA256 is DF03FAF808D35FCDBAC4CF0CB5741CA252786F622539E2493369DDB61CA0354D.
+
+The developer confirmed the expected 14 intentionally preserved tracked modifications in APMG-local-stream-b on feature/sara/extraction-page-refs at a419f379eb4476f8026f1ad3fbdea6f18492184f. These files are a recovery copy. Keep the original workspace and %USERPROFILE%\source\APMG-local-stream-b-B7.1-preserve.patch through the December 22 demonstration. Patch SHA256: C5393348A8151BAC136725FFAB007EA3ED687731C746DF4751FF30C540BB8E42.
+
+The corroborated targeted regression recorded 166 passed in 33.04 seconds. Full regression recorded 356 passed in 84.20 seconds. Each had one skip, zero failures and one known Starlette dependency warning, which remains deferred. Python 3.12.10 and pytest 9.2.0 were used with verified integration workspace imports. The skipped node was test_ocr_language_and_read_args.py::test_mixed_invoice_keeps_native_text_and_ocr_page_evidence. It requires Tesseract and German OCR language data. The exact runtime skip reason remains unresolved.
+
+B6 and overall B7 remain open. On the exact published candidate, complete independent fixture integrity verification and real OCR acceptance. Return workstation and software details, Tesseract version and languages, physical-page OCR and extraction results, native financial controls, the saved reliability verdict, and payment authorization and supplier report gate outcomes. Record live research acceptance separately. Benchmark equivalence, PR review and approved merge, and ChatGPT project documentation synchronization remain pending.
+
+Begin the next session with incoming teammate acceptance evidence and PR review feedback. Investigate new defects, failed acceptance criteria, changed team code or unresolved review findings. Prioritize acceptance, benchmark coordination, handover and demonstration preparation. Reuse the completed repository audit, B1/B2 implementation, B5 normalization, missing-engine investigation, B6 fixture preparation, integration, regression and publication evidence. Additional features require approval.

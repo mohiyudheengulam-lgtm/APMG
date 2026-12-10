@@ -37,7 +37,7 @@ import ollama
 from pydantic import BaseModel, BeforeValidator, Field, ValidationError, model_validator
 
 from agent_on_duty.retrieval.path_a import PathAIndex
-from agent_on_duty.retrieval.path_b import PathBBundle
+from agent_on_duty.retrieval.path_b import PathBBundle, structured_citation
 from agent_on_duty.schemas import (
     Finding, Flag, GoodsReceipt, Invoice, LineItem, PurchaseOrder, Recommendation, SourceRef, Surcharge,
 )
@@ -253,6 +253,7 @@ ASSISTED_TOOLS = {"check_surcharge", "finish"}
 # ------------------------------------------------------------------ retrieval adapters (the treatment)
 
 class PathATools:
+    track_pages = False
     name = "A"
     tools = [_tool("search", "Semantic search over the package documents (scope='package') or the contracts "
                    "(scope='contract'). Returns the 5 most similar text chunks "
@@ -280,12 +281,15 @@ class PathATools:
                     "Use different words if you need other text.\n\n" + text)
         self._queries.add((query.strip().lower(), a.scope))
         self.last_texts = {}
+        if self.track_pages:
+            self.last_chunks = {(c.document, c.page, c.text) for c in chunks}
         for c in chunks:
             self.last_texts[c.document] = self.last_texts.get(c.document, "") + "\n" + c.text
         return text, {(c.document, c.page) for c in chunks}
 
 
 class PathBTools:
+    track_pages = False
     name = "B"
     tools = [_tool("read", "Open up to 5 files of the package knowledge bundle at once. Files: 'index.md' "
                    "(package overview), 'invoice.md', 'purchase_order.md', 'delivery_note.md', 'goods_receipt.md', "
@@ -313,6 +317,9 @@ class PathBTools:
 
     def call(self, name: str, args: dict) -> tuple[str, set[tuple[str, int]]]:
         texts, seen = [], set()
+        self.last_source_pages = set()
+        self.last_chunks = set()
+        self.last_structured_pages = set()
         self.last_texts = {}
         for path in ReadArgs(**args).all_paths():
             try:
@@ -326,6 +333,18 @@ class PathBTools:
             pages = meta.get("pages") or ([meta["page"]] if "page" in meta else [1])
             if "source_document" in meta:
                 seen |= {(meta["source_document"], int(pg)) for pg in pages}
+            document = meta.get("source_document")
+            if self.track_pages and document and meta.get("type") != "index":
+                structured = {(document, int(pg)) for pg in meta.get("structured_pages", ()) if pg in pages}
+                self.last_structured_pages.update(structured)
+                self.last_chunks.update((name, page, text) for name, page in structured)
+                if "structured_pages" in meta:
+                    self.last_source_pages.update(structured)
+                    self.last_source_pages.update(
+                        (document, int(pg)) for pg in pages if f"[page {pg}]\n" in text
+                    )
+                else:
+                    self.last_source_pages.update((document, int(pg)) for pg in pages)
             # Also track the concept file path so check_surcharge can cite it directly.
             seen |= {(path, int(pg)) for pg in pages}
             for doc in {path, meta.get("source_document", path)}:
@@ -383,11 +402,18 @@ COMPACT_AFTER_STEPS = 3
 
 class Verifier:
     def __init__(self, package_id: str, retrieval: PathATools | PathBTools, documents: list[dict] | None = None,
-                 assisted=None):
+                 assisted=None, *, source_package=None):
         """`assisted`: an ExtractedPackage — invoice, PO and goods receipt are submitted from extraction and checked
         before the agent starts; the agent only handles MSA clauses. Not part of the research comparison."""
         self.retrieval = retrieval
         self.documents = documents or []
+        self.source_package = source_package
+        if source_package is not None:
+            self.retrieval.track_pages = True
+        self.retrieved_sources: set[tuple[str, int]] = set()
+        self.structured_pages: set[tuple[str, int]] = set()
+        self.retrieved_chunks: set[tuple[str, int, str]] = set()
+        self._turn_evidence = None
         self.run = AgentRun(package_id=package_id, path=retrieval.name)
         self.docs: dict[str, PurchaseOrder | GoodsReceipt | Invoice] = {}
         self.missing: set[str] = set()
@@ -476,26 +502,40 @@ class Verifier:
                              "Submit it in your next response, using the values shown in the retrieved text.")
         if a.doc_type == "goods_receipt":  # only the received quantity counts; drop prices the model may add
             a.lines = [ln.model_copy(update={"unit_price": None, "line_total": None}) for ln in a.lines]
-        self._require_printed(doc, a)
-        pages = sorted(p for d, p in self.seen if d == doc)
-        ref = SourceRef(document=doc, page=pages[0] if pages else 1)
+        line_refs, charge_refs = self._require_printed(doc, a)
+        ref = min(line_refs, key=lambda source: source.page)
         lines = [LineItem(item_no=ln.item_no, description="", quantity=ln.quantity, unit_price=ln.unit_price,
-                          line_total=ln.line_total, source=ref) for ln in a.lines]
+                          line_total=ln.line_total, source=source)
+                 for ln, source in zip(a.lines, line_refs)]
         if a.doc_type == "invoice":
             self.docs["invoice"] = Invoice(invoice_number=doc, po_number="", vendor="", lines=lines, source=ref,
-                                           surcharges=[Surcharge(label=s.label, amount=s.amount, source=ref) for s in a.surcharges])
+                                           surcharges=[Surcharge(label=s.label, amount=s.amount, source=source)
+                                                       for s, source in zip(a.surcharges, charge_refs)])
         elif a.doc_type == "purchase_order":
             self.docs["purchase_order"] = PurchaseOrder(po_number=doc, vendor="", lines=lines, source=ref)
         else:
             self.docs["goods_receipt"] = GoodsReceipt(receipt_number=doc, po_number="", lines=lines, source=ref)
-        self.run.submitted[a.doc_type] = json.loads(a.model_dump_json()) | {"document": doc}
+        submission = json.loads(a.model_dump_json()) | {"document": doc}
+        if self.source_package is not None:
+            for rows, refs in ((submission["lines"], line_refs), (submission["surcharges"], charge_refs)):
+                for row, source in zip(rows, refs):
+                    row["page"] = source.page
+            self.checks_ran = False
+            if a.doc_type == "invoice":
+                self.run.cited_clauses.clear()
+                self.surcharge_findings.clear()
+        self.run.submitted[a.doc_type] = submission
         return f"{a.doc_type} recorded with {len(lines)} line(s)."
 
     def _require_printed(self, doc: str, a: SubmitDocumentArgs):
-        """Every submitted number must be printed in the retrieved text of that document."""
+        if self.source_package is not None:
+            return self._resolve_printed_sources(doc, a)
+        # Keep the frozen benchmark submission behavior.
+        pages = sorted(p for d, p in self.seen if d == doc)
+        ref = SourceRef(document=doc, page=pages[0] if pages else 1)
         text = self.texts.get(doc)
         if text is None:  # retrieval adapter without text tracking (tests)
-            return
+            return [ref] * len(a.lines), [ref] * len(a.surcharges)
         printed = _numbers_in(text)
         wrong = [f"{ln.item_no} {field} {v}" for ln in a.lines
                  for field, v in (("quantity", ln.quantity), ("unit_price", ln.unit_price), ("line_total", ln.line_total))
@@ -507,6 +547,79 @@ class Verifier:
             raise ValueError(f"These values are not in the retrieved text of {doc}: {'; '.join(wrong[:4])}.{shown} "
                              f"Submit the values printed in {doc} itself. If you have not seen its line items yet, "
                              f"retrieve them first. {self.retrieval.hint}")
+
+        return [ref] * len(a.lines), [ref] * len(a.surcharges)
+
+    def _resolve_printed_sources(self, doc: str, a: SubmitDocumentArgs):
+        """Require one structured match and physical-page evidence from a prior retrieval."""
+        source = self.source_package.get(a.doc_type)
+        if source is None or source.filename != doc or source.record is None:
+            raise ValueError(f"No structured {a.doc_type} evidence for {doc}.")
+        retrieved, structured, chunks = self._turn_evidence or (
+            self.retrieved_sources, self.structured_pages, self.retrieved_chunks
+        )
+        page_text = {page.page: page.text for page in source.pages}
+
+        def native_row_retrieved(row, fields, ref):
+            identifier = str(getattr(row, fields[0]))
+            values = [getattr(row, field) for field in fields[1:] if getattr(row, field) is not None]
+            fragments = [text for document, page, text in chunks if (document, page) == (doc, ref.page)]
+            native = source.row_witnesses(ref.page, identifier)
+            if len(native) == 1:
+                witness = " ".join(native[0].split())
+                # Match the entire geometric row in one returned fragment.
+                cells = iter(re.findall(r"(?<![\w.,])[+-]?\d[\d.,]*(?![\w.,])",
+                                       witness.replace(identifier, "", 1)))
+                if (identifier in witness and all(any(
+                        abs(value) in _numbers_in(cell) and (value < 0) == cell.startswith("-")
+                        for cell in cells) for value in values)
+                        and any(f" {witness} " in f" {' '.join(text.split())} " for text in fragments)):
+                    return True
+            pattern = rf"^\s*{re.escape(identifier)}(?![\w/-])"
+            for printed in page_text.get(ref.page, "").splitlines():
+                match = re.match(pattern, printed, re.IGNORECASE)
+                if match is None:
+                    continue
+                tokens = re.findall(r"(?<![\w.,])[+-]?\d[\d.,]*(?![\w.,])",
+                                    printed[match.end():].rstrip())
+                if len(tokens) != len(values) or not all(
+                        abs(value) in _numbers_in(token) and (value < 0) == token.startswith("-")
+                        for value, token in zip(values, tokens)):
+                    continue
+                witness = " ".join(printed.split())
+                if any(witness in (" ".join(line.split()) for line in text.splitlines())
+                       for text in fragments):
+                    return True
+            return False
+
+        def resolve(submitted, rows, fields):
+            matches = [row for row in rows
+                       if all(getattr(row, field) == getattr(submitted, field) for field in fields)]
+            identifier = getattr(submitted, fields[0])
+            if len(matches) != 1:
+                reason = "Ambiguous" if matches else "No matching"
+                raise ValueError(f"{reason} structured row for {identifier} in {doc}.")
+            row = matches[0]
+            ref = row.source
+            key = (doc, ref.page)
+            if key in structured:
+                canonical = structured_citation(row, ref.page)
+                supported = any((document, page) == key and canonical in text.splitlines()
+                                for document, page, text in chunks)
+            else:
+                supported = native_row_retrieved(submitted, fields, ref)
+            if ref.document != doc or key not in retrieved or not supported:
+                raise ValueError(f"Complete row evidence for {identifier} in {doc} has not been retrieved. "
+                                 + self.retrieval.hint)
+            return ref
+
+        line_refs = [resolve(line, source.record.lines, ("item_no", "quantity", "unit_price", "line_total"))
+                     for line in a.lines]
+        charges = getattr(source.record, "surcharges", ())
+        charge_refs = [resolve(charge, charges, ("label", "amount")) for charge in a.surcharges]
+        if any(row in rows[:i] for rows in (a.lines, a.surcharges) for i, row in enumerate(rows)):
+            raise ValueError(f"Duplicate submitted rows in {doc}.")
+        return line_refs, charge_refs
 
     def _require_complete(self, inv, po, gr):
         """An invoice item printed in the retrieved PO / goods receipt must also be in that submission:
@@ -569,17 +682,27 @@ class Verifier:
             listed = ", ".join(f"{s.label} {s.amount}" for s in inv.surcharges)
             raise ValueError(f"The submitted invoice has surcharges: {listed}. Check one of those."
                              if listed else "The submitted invoice has no surcharges; nothing to check. Call finish.")
+        if self.source_package is not None:
+            matches = [charge for charge in inv.surcharges if charge.label.casefold() == a.label.casefold()
+                       and (a.amount is None or charge.amount == a.amount)]
+            if len(matches) != 1 or sum(s.label.casefold() == a.label.casefold() for s in inv.surcharges) != 1:
+                raise ValueError("Identify a unique invoice surcharge by its printed label and amount.")
+            match = matches[0]
         a.label, a.amount = match.label, match.amount
         a.clause_document = self._canonical(a.clause_document)
-        self._require_seen(a.clause_document)  # document-level: agent must have read the document, not a specific page
+        if self.source_package is not None:
+            retrieved = self._turn_evidence[0] if self._turn_evidence is not None else self.retrieved_sources
+            if (a.clause_document, a.clause_page) not in retrieved:
+                raise ValueError(f"{a.clause_document} page {a.clause_page} has not been retrieved.")
+        else:
+            self._require_seen(a.clause_document)
         clause = SourceRef(document=a.clause_document, page=a.clause_page)
         self.run.cited_clauses = [c for c in self.run.cited_clauses if c["label"] != a.label]
         self.surcharge_findings = [f for f in self.surcharge_findings if not (f.formula or "").startswith(f"{a.label} ")]
         self.run.cited_clauses.append({"label": a.label, "document": a.clause_document, "page": a.clause_page,
                                        "allowed": a.allowed, "reason": a.reason})
         if not a.allowed:
-            inv = self.docs.get("invoice")
-            evidence = [inv.source, clause] if inv else [clause]
+            evidence = [match.source if self.source_package is not None else inv.source, clause]
             self.surcharge_findings.append(Finding(flag=Flag.SURCHARGE, amount=a.amount, evidence=evidence,
                                                    formula=f"{a.label} not permitted: {a.reason}"))
         return "Recorded."
@@ -611,6 +734,10 @@ class Verifier:
             if name in {t["function"]["name"] for t in self.retrieval.tools}:
                 text, seen = self.retrieval.call(name, args)
                 self.seen |= seen
+                if self.source_package is not None:
+                    self.retrieved_sources.update(getattr(self.retrieval, "last_source_pages", seen))
+                    self.structured_pages.update(getattr(self.retrieval, "last_structured_pages", ()))
+                    self.retrieved_chunks.update(getattr(self.retrieval, "last_chunks", ()))
                 for doc, t in getattr(self.retrieval, "last_texts", {}).items():
                     self.texts[doc] = self.texts.get(doc, "") + t
                 self._last_seen = seen
@@ -716,6 +843,10 @@ class Verifier:
             for step in range(1, MAX_STEPS + 1):
                 t0 = time.perf_counter()
                 self._turn_seen = {d for d, _ in self.seen}
+                if self.source_package is not None:
+                    self._turn_evidence = (
+                        self.retrieved_sources.copy(), self.structured_pages.copy(), self.retrieved_chunks.copy()
+                    )
                 resp = client.chat(model=MODEL, messages=messages, tools=tools, options=RUN_OPTIONS, think=THINK)
                 msg = resp.message
                 calls = msg.tool_calls or []
@@ -750,7 +881,7 @@ class Verifier:
             self.run.steps.append(Step(step=len(self.run.steps) + 1, tool_calls=[], prompt_tokens=0, output_tokens=0,
                                        seconds=0, content=f"{type(e).__name__}: {e}"))
         self.run.retrieved_evidence = [
-            {"document": document, "page": page} for document, page in sorted(self.seen)
+            {"document": document, "page": page} for document, page in sorted(self.retrieved_sources if self.source_package is not None else self.seen)
         ]
         self.run.seconds = round(time.perf_counter() - t_start, 3)
         return self.run

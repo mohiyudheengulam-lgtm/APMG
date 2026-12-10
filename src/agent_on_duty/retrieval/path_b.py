@@ -17,6 +17,8 @@ from pathlib import Path
 
 import yaml
 
+from agent_on_duty.schemas import Surcharge
+
 from agent_on_duty.extraction.extract import DocType, ExtractedDocument, extract_package, ocr_report
 
 NUMBERED_RE = re.compile(r"^(\d{1,2})\.\s+([A-Z][A-Z0-9 ,&/\-–’'()]{3,})$")   # "27.  SURCHARGES AND ..."
@@ -61,6 +63,13 @@ def _remove_generated_concepts(out_dir: Path) -> None:
         concept.unlink()
 
 
+def structured_citation(row, page: int) -> str:
+    if isinstance(row, Surcharge):
+        return f"- Charge {row.label} ({row.amount}): page {page}"
+    return (f"- Item {row.item_no} (qty {row.quantity}, unit price {row.unit_price}, "
+            f"line total {row.line_total}): page {page}")
+
+
 def _record_concept(doc: ExtractedDocument, links: list[tuple[str, str]], *, source_pages=False) -> str:
     rec = doc.record
     if rec is None:
@@ -83,10 +92,14 @@ def _record_concept(doc: ExtractedDocument, links: list[tuple[str, str]], *, sou
     if getattr(rec, "surcharges", None):
         body += ["", "## Additional Charges", ""] + [f"- {s.label}: {s.amount}" for s in rec.surcharges]
     if source_pages:
+        meta["structured_pages"] = sorted({
+            row.source.page for row in [*rec.lines, *getattr(rec, "surcharges", ())]
+            if row.source.document == doc.filename and row.source.page in pages
+        })
         body += ["", "## Structured source pages", ""]
-        body += [f"- Item {line.item_no}: page {line.source.page}" for line in rec.lines
+        body += [structured_citation(line, line.source.page) for line in rec.lines
                  if line.source.document == doc.filename]
-        body += [f"- Charge {charge.label}: page {charge.source.page}" for charge in getattr(rec, "surcharges", ())
+        body += [structured_citation(charge, charge.source.page) for charge in getattr(rec, "surcharges", ())
                  if charge.source.document == doc.filename]
     ocr_pages = [p for p in doc.pages if p.ocr and p.text.strip()]
     if ocr_pages:
