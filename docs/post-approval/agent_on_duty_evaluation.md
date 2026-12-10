@@ -484,9 +484,9 @@ Both evidence scripts and their output are in the temporary evidence root. The r
 | A27–A33, A36 | **DEFERRED.** Existing scope and status retained. |
 | A34–A35 | **PASS.** Reused the documented scenario selectors and recorded current results from the full regression, locked frontend build and Chrome runs. |
 | A37 | **PASS.** Architecture, workflow rules, limits and shared-code coordination are current. |
-| A38 / M6 | **IN_PROGRESS.** Local final integration validation and the demo handover are complete. Sara's review and teammate coordination are pending before any publication work. |
+| A38 / M6 | **IN_PROGRESS at this historical evaluation checkpoint.** Local final integration validation and the demo handover were complete there; Sara's review and teammate coordination were then pending. Current status: VERIFIED for the retained MVP scope; PR #10 merged (see the December 9 current-status section). |
 
-At this historical checkpoint, finished-run OCR warning policy was open. Batch 4B superseded that policy. Live model, OCR and comparative benchmark runs, external dispatch, real payment and the deferred features are outside this acceptance result. Workstation roles remain simulated. Legacy databases with ambiguous provenance require recovery of trusted companion files before initialization.
+At this historical checkpoint, finished-run OCR warning policy was open. Batch 4B superseded that policy. Live model, OCR and comparative benchmark runs, external dispatch, real payment and the deferred features are outside this acceptance result. Workstation roles remain simulated. Legacy databases with ambiguous provenance require recovery of trusted companion files before initialization. This dated evaluation is not the current B6/B7 acceptance status.
 
 ## A38 review remediation — Batch 4B evidence reliability
 
@@ -559,7 +559,7 @@ Current frontend lint, TypeScript and static export each exited 0 with the exist
 
 All three Chrome retries exited 0 against the current static export. The original lifecycle passed six checkpoints, the decision mode passed five, and the policy mode passed five, including the finished unreliable run and persisted evidence warning. The successful logs use the original-retry, decision-retry and policy-retry names. The initial fixture startup timeout produced no assertion results.
 
-**Acceptance reassessment.** A06-A13 pass the current synthetic evidence, authorization, audit and retry checks. A14-A20 pass the report and dispatch lifecycle. A21-A26 pass legacy migration, guarded transitions, history and UI persistence. A34-A35 pass the EV selector mapping and current regression. A37 documentation is current. Earlier baseline and design evidence remains in place. A27-A33 and A36 remain deferred. A38 and M6 remain IN_PROGRESS pending review and coordination. Research row/page attribution and structured OCR reconciliation remain Stream B work. Live benchmarking and publication were outside this run.
+**Acceptance reassessment at this dated checkpoint.** A06-A13 pass the current synthetic evidence, authorization, audit and retry checks. A14-A20 pass the report and dispatch lifecycle. A21-A26 pass legacy migration, guarded transitions, history and UI persistence. A34-A35 pass the EV selector mapping and current regression. A37 documentation is current. Earlier baseline and design evidence remains in place. A27-A33 and A36 remain deferred. A38 and M6 were then IN_PROGRESS pending review and coordination; current status is VERIFIED for the retained MVP scope and PR #10 is merged (see current-status cross-reference). Research row/page attribution and structured OCR reconciliation remain Stream B work. Live benchmarking and publication were outside this run.
 
 ## A38 Batch 5B publication review findings
 
@@ -613,3 +613,454 @@ node scripts/post_approval_demo/check.mjs $run --decision-checks
 Node syntax check, lint, TypeScript and static export each exited 0.
 
 Chrome decision mode passed **five checkpoints**, exit 0. The clean fixture had saved RELIABLE evidence and one completed local authorization for 102.3000 EUR. HTTP 409 and 503 stayed visible. The committed decision with an injected outcome reload failure stayed on Approvals, showed the refresh warning after the queue poll and sent only one decision POST. A successful outcome reload navigated to verification detail and preserved the audit synchronization warning. Evidence is under %TEMP%/aod-a38-review-1796723309543.
+
+## Stream A closure
+
+Sara approved closure of **A38** and **M6** for the retained MVP scope on 2026-12-08. [PR #10](https://github.com/mohiyudheengulam-lgtm/APMG/pull/10) merged at a419f379eb4476f8026f1ad3fbdea6f18492184f with validated candidate 5861b83d2284b7d5e4e5d1b1fbc7ac9c61a0394a as second parent. Their Git trees are identical at d52a23128d807dfc29df0fb281ef9e09c9823013. Batch 5B passed 317 backend tests and EV01–EV12. The subsequent candidate passed five focused Chrome decision checkpoints plus frontend syntax, lint, type and build checks. The merge reused those results because the merged tree matches the candidate. No post-merge Stream A regression was executed. M5 and A36 remain DEFERRED.
+
+## Batch B1 validation
+
+Worktree baseline a419f379eb4476f8026f1ad3fbdea6f18492184f plus unstaged B1 changes. Ran on Windows, Python 3.12 and pytest 9.2.0 using the original virtual environment dependencies. Verified that agent_on_duty imports from the new worktree. The command uses an isolated AOD_HOME and synthetic temporary inputs.
+
+~~~powershell
+$env:PYTHONPATH = Join-Path $PWD 'src'
+$run = Join-Path $env:TEMP ('aod-b1-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $run | Out-Null
+$env:AOD_HOME = Join-Path $run 'home'
+$py = '<original-checkout>/.venv/Scripts/python.exe'
+& $py -B -m pytest -p no:cacheprovider -q --basetemp (Join-Path $run 'pytest') tests/test_agent_completion.py `
+    tests/test_agent.py `
+    tests/test_extraction.py `
+    tests/test_ocr_failure_handling.py `
+    tests/test_path_a.py `
+    tests/test_path_a_scope.py `
+    tests/test_path_b.py `
+    tests/test_path_b_retrieval.py `
+    tests/test_calc.py `
+    tests/test_calc_round2.py `
+    tests/test_calc_edge_cases.py `
+    tests/test_evidence_reliability.py `
+    tests/test_post_approval_integration.py `
+    tests/test_benchmark_validation.py
+~~~
+
+The first agent-completion run passed eight tests and had ten fixture setup errors in 73.62 s because the parent of the pytest temporary directory did not exist. Creating the parent fixed setup. The first targeted suite passed 102 tests in 85.41 s with the existing Starlette TestClient deprecation and four fixture serialization warnings. The fixtures now assign Decimal values, and the final run also checked partial evidence retrieved during the current turn and the explicit authorization error. **Final result: 102 passed in 85.94 s, exit 0**, with only the existing Starlette TestClient deprecation.
+
+The targeted acceptance covers multipage invoice, PO and receipt attribution across both retrieval paths, shared numeric values, ambiguous duplicates, cross-page values, unseen and partial pages, separate invoice-charge and clause references, calculator findings, saved reliability and workflow gates, and assisted-mode compatibility. Live extraction with a model and comparative benchmarking remain unrun. Structured OCR reconciliation remains B2.
+
+## Batch B2 preflight reproduction
+
+On Windows with the existing Python 3.12 environment, set PYTHONPATH to the Stream B worktree's src and ran the original virtual environment's python.exe -B - with a standalone synthetic Path A check on stdin. The fixture used one invoice with a unique row (SKU-100, quantity 2, price 12.00, total 24.00), followed by 1,100 repetitions of unrelated text on the same page. The production chunker produced three chunks. Only the first contained the row. A stub index first returned that chunk alone and then, with a fresh verifier, returned all three. The first call rejected the complete row with the complete-page diagnostic. The second accepted the same row. Both assertions passed in 66.16 s, exit 0. No OCR engine, mock OCR, model, or benchmark was run in this review. B2 acceptance testing awaits review of the B1 evidence rule.
+
+## B1 correction and B2 targeted validation
+
+Windows PowerShell, Python 3.12 and pytest 9.2.0. Application imports resolve from the permanent worktree through PYTHONPATH. Fixtures use a fresh temporary directory. The earlier 66.16-second reproduction is retained above. The initial corrected completion suite passed 19 tests in 68.36 s. An intermediate combined suite passed 113 in 98.62 s. A separate local PDF text inspection found complete geometric row witnesses in a single chunk for all 7 and 8 invoice rows in the two native-text seeds, respectively.
+
+~~~powershell
+$env:PYTHONPATH = Join-Path $PWD 'src'
+$run = Join-Path $env:TEMP ('aod-b1-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $run | Out-Null
+$env:AOD_HOME = Join-Path $run 'home'
+$py = '<original-checkout>/.venv/Scripts/python.exe'
+& $py -B -m pytest -p no:cacheprovider -q --basetemp (Join-Path $run 'pytest') tests/test_agent_completion.py `
+    tests/test_agent.py `
+    tests/test_extraction.py `
+    tests/test_ocr_failure_handling.py `
+    tests/test_path_a.py `
+    tests/test_path_a_scope.py `
+    tests/test_path_b.py `
+    tests/test_path_b_retrieval.py `
+    tests/test_calc.py `
+    tests/test_calc_round2.py `
+    tests/test_calc_edge_cases.py `
+    tests/test_evidence_reliability.py `
+    tests/test_post_approval_integration.py `
+    tests/test_benchmark_validation.py `
+    tests/test_workflow_api.py
+~~~
+
+**Final result: 149 passed in 95.97 s, exit 0.** The existing Starlette TestClient deprecation was the only warning. No test failures occurred in the correction and B2 runs. OCR tests use synthetic PageText or mocked OCR outcomes. The run exercises citations, mixed native and OCR evidence, missing fields, duplicates, conflicts, unreadable pages, OCR surcharges and controls, saved verdicts, decision/report safeguards and benchmark isolation. No real OCR engine, live model or comparative benchmark was run.
+
+
+### Proposed B3 commands, pending approval
+
+First rerun the targeted pytest command above with a new run directory. For live workstation validation, use a separate disposable AOD_HOME and copy only the two clean native-text seed directories into its data/packages directory. Use a separate run for the image-based OCR fixture. Record input hashes, model and OCR versions, path, effective mode, physical citations and saved verdict. Start the workstation, then queue one research job per path for each clean package.
+
+~~~powershell
+$env:PYTHONPATH = Join-Path $PWD 'src'
+$env:AOD_HOME = Join-Path $env:TEMP ('aod-b3-' + [guid]::NewGuid().ToString('N'))
+$packageRoot = Join-Path $env:AOD_HOME 'data/packages'
+New-Item -ItemType Directory -Path $packageRoot | Out-Null
+Copy-Item -Recurse -LiteralPath 'data/seeds/seed_01_packaging_fasteners','data/seeds/seed_02_electronic_components' -Destination $packageRoot
+& $py -B -m agent_on_duty.cli --no-browser --port 8014
+~~~
+
+In another terminal, queue a job using the following local request. Repeat with path B and with the second seed. Review the saved evidence before any additional assisted or mixed-OCR run.
+
+~~~powershell
+$body = @{package='seed_01_packaging_fasteners'; path='A'; assisted=$false} | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8014/api/jobs' -ContentType 'application/json' -Body $body
+~~~
+
+
+## Batch B3 integrated regression and workstation smoke tests
+
+Baseline a419f379eb4476f8026f1ad3fbdea6f18492184f plus the 14 unstaged B1/B2 files. Windows PowerShell, Python 3.12 from the existing Drive virtual environment and pytest 9.2.0. The Python package imported from the permanent Stream B worktree. The disposable evidence directory is %TEMP%/aod-b3-14f0a822ccce4cc08fff0fd7909ebe47.
+
+~~~powershell
+$env:PYTHONPATH = Join-Path $PWD 'src'
+$run = Join-Path $env:TEMP 'aod-b3-14f0a822ccce4cc08fff0fd7909ebe47'
+$env:AOD_HOME = Join-Path $run 'home'
+$py = '<original-checkout>/.venv/Scripts/python.exe'
+& $py -B -m pytest -p no:cacheprovider -rA --basetemp (Join-Path $run 'pytest') *> (Join-Path $run 'backend.log')
+~~~
+
+**Backend PASS.** 339 passed in 150.40 s, exit 0. Only the existing Starlette TestClient deprecation was reported. Compared the PASS summary with EV01–EV12 and matched all 25 selectors and 44 distinct passed cases. The suite includes B1/B2, authorization safeguards and benchmark isolation. Reused the prior frontend evidence because web source is unchanged. The separate 149-test suite was not repeated.
+
+**OCR engine BLOCKED.** The installed application uses the Tesseract executable. It was missing from PATH and the standard local install locations checked. A separate disposable fixture appended an image-only page containing a row and printed net to a copy of the clean native invoice. Running the application extraction reported page 1 as native and page 2 as skipped with Tesseract executable not found. The native printed net, VAT and gross stayed 3685.10, 700.17 and 4385.27 EUR. The assessor produced UNRELIABLE with REQUIRED_OCR_LOSS and OCR_RECONCILIATION_UNREADABLE on invoice.pdf page 2. This was the actual missing-engine behavior, with no mocked OCR call in the smoke fixture. Successful recognition and reconciliation on real OCR output remain unverified. The regression exercises mocked OCR and downstream safeguards.
+
+~~~powershell
+& $py -B (Join-Path $run 'ocr.py') $run
+~~~
+
+**Live environment.** Local Ollama 0.40.3 had qwen3:1.7b and nomic-embed-text installed. Research mode used temperature 0, seed 42, context 16384, prediction limit 2048, the existing step limit 10, and the same retrieval settings for both seeds. Input hashes are in seed-hashes.csv. Initial harness attempts used database locations rejected by the workstation identity guard before agent execution. The final harness uses the canonical results/app path under a dedicated AOD_HOME and preserves the earlier harness artifacts. No application changes were needed for this correction.
+
+~~~powershell
+$env:AOD_HOME = Join-Path $run 'workstation'
+$env:OLLAMA_HOST = 'http://127.0.0.1:11434'
+$env:AOD_MODEL = 'qwen3:1.7b'
+$env:AOD_TEMPERATURE = '0'
+$env:PYTHONUTF8 = '1'
+& $py -B (Join-Path $run 'live-workstation.py')
+~~~
+
+
+The additional OCR-gate smoke used the same mixed PDF in a separate AOD_HOME, actual skipped OCR, and scripted assisted-mode completion. The workstation generated and persisted its own UNRELIABLE verdict with the two page-2 OCR reasons. Approval returned HTTP 409 with the evidence error. Reasoned rejection returned HTTP 200, created exactly one PAYMENT_BLOCKED ledger entry, and created zero supplier report versions. Assertions passed, exit 0.
+
+~~~powershell
+$env:PYTHONPATH = (Join-Path $PWD 'src') + ';' + (Join-Path $PWD 'tests')
+$env:AOD_HOME = Join-Path $run 'ocr-gates'
+& $py -B (Join-Path $run 'ocr-gates.py') $run
+~~~
+
+
+The qwen3:1.7b workstation attempt built the first Path A index but returned no completed case. A separate local four-token chat probe with the same context timed out after 45 seconds. Stopped the stalled test harness only. A matching probe for the installed qwen3.5:0.8b returned in 24.11 s, so the four functional smoke cases use that model consistently in a fresh AOD_HOME with a 100-second client timeout per request. This is a documented smoke-test substitution. Frozen benchmark model and settings were preserved.
+
+~~~powershell
+$env:PYTHONPATH = Join-Path $PWD 'src'
+$env:AOD_HOME = Join-Path $run 'workstation-fallback'
+$env:AOD_MODEL = 'qwen3.5:0.8b'
+$env:AOD_TEMPERATURE = '0'
+$env:OLLAMA_HOST = 'http://127.0.0.1:11434'
+$env:PYTHONUTF8 = '1'
+& $py -B (Join-Path $run 'live-fallback.py')
+& $py -B (Join-Path $run 'compare-selected.py') $run 'live'
+~~~
+
+The extraction comparison verified exact item-and-value multisets for all required records. Each invoice, purchase order and receipt matched all 7 rows in seed 01 and all 8 rows in seed 02. The first comparison script invocation used the Windows default text encoding and failed on UTF-8 input. Rerunning with PYTHONUTF8=1 passed without changing application code.
+
+
+A separate deterministic calculator invocation on those real extracted records passed with zero findings and zero unmatched lines for both seeds. The printed gross totals were 4385.27 EUR and 12649.11 EUR, respectively. This isolates calculator agreement from whether the live agent reached run_checks.
+
+~~~powershell
+$env:PYTHONPATH = Join-Path $PWD 'src'
+$env:PYTHONUTF8 = '1'
+& $py -B (Join-Path $run 'check-calculator.py') $run
+~~~
+
+
+### Live research matrix verdict
+
+| Seed | Path | Run status | Agent / wall seconds | Retrieved physical references | Saved evidence |
+| --- | --- | --- | ---: | ---: | --- |
+| 01 packaging | A | ReadTimeout after four search turns | 230.49 / 314.15 | 11 | UNCERTAIN |
+| 01 packaging | B | Step limit after repeated malformed read arguments | 84.34 / 143.77 | 0 | UNCERTAIN |
+| 02 electronics | A | ReadTimeout after one turn with five searches | 130.84 / 227.74 | 9 | UNCERTAIN |
+| 02 electronics | B | Step limit after repeated malformed read arguments | 65.91 / 128.70 | 0 | UNCERTAIN |
+
+The matrix harness completed with exit 0. Each result.json records values, retrieved page references, recommendation and saved verdict. Full step evidence is in workstation-fallback/results/app/audit. Both Path B runs sent a JSON array encoded as a string, which the baseline ReadArgs implementation also treats as a filename. This happened before B1 row validation. The Path A timeouts also happened before submission. No case submitted required records or produced a recommendation, finding citation or live calculator result. Thus live ground-truth recommendation agreement and clean authorization were not established. The four saved cases had zero payment ledger rows and zero supplier report versions. Duplicate protection passed in the full regression. The extracted-input and calculator agreement above is independent of the incomplete live agent runs.
+
+**B4 recommendation.** Confirm a responsive team-supported local model, review the workstation Path B tool input contract separately, and rerun only the live smoke matrix on comparable settings. Run the mixed fixture on a workstation with existing Tesseract. Require a live RELIABLE clean result before exercising authorization and duplicate protection. Keep benchmark settings frozen.
+
+## Batch B4 blocker assessment
+
+### Path B read compatibility proposal
+
+The saved B3 calls pass a JSON array encoded as a string in paths. ReadArgs accepts a list or a plain string. Its existing mapping normalization handles dictionary inputs. all_paths wraps a plain string as one filename and caps the combined paths/path list at five. The bundle therefore receives the entire serialized array as one lookup. Both live cases failed before retrieval coverage or B1 row validation. The same contract exists at the merged baseline.
+
+The smallest proposed change is a compatibility step at workstation PathBTools.call, before the existing ReadArgs validation. Use the existing workstation flag track_pages. For bracket-prefixed string inputs in paths or path, decode JSON once and accept only a nonempty array of nonblank strings. Give a clear tool error for malformed or mixed-type arrays. Keep scalar, actual-list and mapping cases on the existing validation path. Keep the existing five-file cap, bundle resolver, filesystem boundaries and citation checks. The change needs no new field, signature or dependency. Non-workstation calls must still pass their original arguments directly to ReadArgs. Verify that with a regression using the exact saved call. This is a proposal pending team review.
+
+### Ollama evidence and diagnosis limits
+
+The local server responded to inventory calls and contained both configured models. The default qwen3:1.7b attempt built the first Path A index, and its short direct chat probe timed out. The installed fallback qwen3.5:0.8b answered its short probe. The fallback workstation runs used the same 100-second per-request timeout and model options on both paths. Both Path A runs completed searches before reporting ReadTimeout. Both Path B runs obtained model responses and exhausted their turns on the malformed arguments above. Database identity failures belonged to the initial harness setup and were resolved before the live matrix.
+
+These observations establish the point of failure, with no measured root cause for the read timeouts. Cold model loading, CPU or memory pressure, and large retrieved context are hypotheses. No evidence isolates one, and neither a timeout increase nor a model substitution alone establishes correctness. In the next approved matrix, record model digest, host, per-turn timing, request and response token counts and local resource observations. Keep settings matched for the functional runs and keep the benchmark frozen.
+
+### Real OCR acceptance prerequisites
+
+Use an existing Tesseract-enabled workstation. Confirm tesseract resolves from the application's process PATH and record its version and available language data. Use a disposable AOD_HOME and retain the hashed mixed fixture, expected physical pages, expected printed rows and controls, OCR status, and saved verdict. Run the actual application OCR path. Verify recognized values and citations against the PDF, preserve native text and printed totals, and test that partial, conflicting, unreadable or uncorroborated OCR does not permit authorization or a new supplier draft. Reuse the [B3 mixed fixture evidence](#batch-b3-integrated-regression-and-workstation-smoke-tests) for the separate missing-engine outcome.
+
+No tests, live runs, downloads, installations or application changes were performed for B4. The 339-test regression, successful native extraction and calculator checks, incomplete live runs and blocked successful OCR remain separate evidence.
+## Batch B5 shared ReadArgs normalization
+
+**Date:** 2026-12-09
+
+**Status:** Local implementation and targeted regression VERIFIED. Live acceptance and publication pending.
+
+### Problem and approved correction
+
+The B3 fallback smoke runs showed that Path B sometimes received a JSON array encoded as a string instead of an actual list of filenames.
+
+The baseline `ReadArgs.all_paths()` treated this input as one filename, preventing the intended document retrieval.
+
+Following team approval on 2026-12-09, the shared normalization correction replaces the workstation-only proposal in B4.
+
+`ReadArgs._normalise()` now attempts JSON decoding for bracket-prefixed strings in both `paths` and `path`. The original value is replaced only when the decoded object is a list containing exclusively strings.
+
+Malformed JSON and mixed-type arrays retain their original scalar representation and follow the existing validation and retrieval behavior.
+
+Existing dictionary normalization, scalar and list handling, combined five-file limit and bundle retrieval safeguards are preserved.
+
+### Test environment
+
+| Parameter | Value |
+| --- | --- |
+| Date | 2026-12-09 |
+| Operating system | Windows |
+| Branch | fix/sara/readargs-json-array |
+| Baseline commit | a419f379eb4476f8026f1ad3fbdea6f18492184f |
+| Python | 3.12.10 |
+| Environment | Existing APMG-development virtual environment |
+| Application source | Isolated B5 worktree |
+| Additional dependencies | None |
+| Live LLM inference | Not executed |
+
+The Python import location was explicitly checked before running pytest to confirm that the modified B5 source, rather than the original checkout, was being tested.
+
+### New regression coverage
+
+| Test | Expected behavior | Result |
+| --- | --- | --- |
+| test_read_args_json_array_string_paths | Decode JSON-array string in paths | PASS |
+| test_read_args_json_array_string_path | Decode JSON-array string in path | PASS |
+| test_read_args_scalar_and_list_preserved | Preserve existing scalar and list behavior | PASS |
+| test_read_args_dictionary_normalisation_preserved | Preserve existing mapping normalization | PASS |
+| test_read_args_malformed_json_preserved | Preserve malformed input without a decoding exception | PASS |
+| test_read_args_mixed_type_json_preserved | Do not decode mixed-type arrays into filename lists | PASS |
+| test_read_args_combined_five_file_limit | Preserve the combined five-file limit | PASS |
+
+### Executed commands
+
+The following reproduces the executed test procedure using portable environment and worktree placeholders. Replace the interpreter placeholder with the existing project Python executable and run from the B5 worktree.
+
+~~~powershell
+$python = "<existing-project-venv>\Scripts\python.exe"
+
+& $python --version
+
+$env:PYTHONPATH = Join-Path $PWD 'src'
+
+& $python -B -c "import agent_on_duty.agent.react as r; print(r.__file__)"
+
+$run = Join-Path $env:TEMP ('aod-b5-' + [guid]::NewGuid().ToString('N'))
+
+New-Item -ItemType Directory -Path $run | Out-Null
+
+& $python -B -m pytest -p no:cacheprovider -q --basetemp (Join-Path $run 'pytest') tests/test_agent.py tests/test_agent_completion.py tests/test_path_b_retrieval.py
+~~~
+
+### Actual results
+
+~~~text
+....................... [100%]
+23 passed in 64.83s (0:01:04)
+~~~
+
+Seven new regression tests and sixteen existing tests passed.
+
+The final repository checks were:
+
+~~~powershell
+git --no-optional-locks status --short --branch
+git --no-pager --no-optional-locks diff --check
+git --no-pager --no-optional-locks diff --stat
+git rev-parse HEAD
+~~~
+
+Only the two intended files were modified. The whitespace check produced no errors. The final diff contained 64 insertions and 3 deletions. The baseline commit remained unchanged.
+
+### Benchmark implications
+
+The correction is benchmark-affecting because it changes how the Path B read tool interprets model-generated arguments.
+
+The shared correction applies in research and assisted modes. Path A continues to use its existing search tool.
+
+No benchmark model, temperature, seed, context size, prediction limit, step budget, dataset, ground truth or retrieval algorithm was changed.
+
+The passing regression tests establish deterministic input compatibility and regression coverage. They do not establish improved live retrieval accuracy, recommendation accuracy, latency or token efficiency.
+
+Integrate the reviewed correction before freezing the official comparative benchmark baseline.
+
+### Clarification of B3 live evidence
+
+The earlier B3 matrix used the fallback model `qwen3.5:0.8b` and a test-harness timeout of 100 seconds per request.
+
+The timeout was not an established production agent limit.
+
+The four incomplete runs remain historical fallback-model smoke-test evidence and must not be included as official comparative benchmark results. Their observed 100-second timeout was imposed by the test harness; it was not an established application timeout. The runs do not establish live research acceptance, which remains inconclusive.
+
+The underlying cause of the slow local inference remains unconfirmed. No completed live ground-truth recommendation comparison or reliable clean authorization was established.
+
+### B6 live acceptance requirements
+
+Use the team-supported Mac workstation with:
+
+- Model: `qwen3:1.7b`.
+- Embedding model: `nomic-embed-text`.
+- Existing `BENCHMARK_MODEL`, `MAX_STEPS` and `RUN_OPTIONS`.
+- `OLLAMA_NUM_PARALLEL=1`.
+- `OLLAMA_FLASH_ATTENTION=1`.
+- `OLLAMA_KV_CACHE_TYPE=q8_0`.
+- Research mode.
+- No competing model workloads.
+- A separate non-bench1 tag.
+
+Run the following functional matrix:
+
+| Seed | Path | Status |
+| --- | --- | --- |
+| seed_01_packaging_fasteners | A | OPEN |
+| seed_01_packaging_fasteners | B | OPEN |
+| seed_02_electronic_components | A | OPEN |
+| seed_02_electronic_components | B | OPEN |
+
+Retain the model digest, audit JSONs, timings, token counts, retrieved physical references, submitted values, calculator results, recommendations and saved evidence verdicts.
+
+Distinguish a B5-only sanity check from final acceptance of the integrated B1/B2/B5 candidate.
+
+Successful real OCR acceptance also remains OPEN. Reuse the existing mixed-invoice fixture on a Tesseract-enabled workstation and verify recognized values, printed totals, physical-page attribution, reconciliation status and authorization safeguards.
+
+### Limitations
+
+The B5 suite is targeted, not a new full-project regression.
+
+No live LLM verification, successful real OCR recognition or official benchmark run was performed during B5.
+
+The implementation and tests remain local and uncommitted at this checkpoint.
+
+## 2026-12-09 — Local repository migration and development recovery
+
+**Status: VERIFIED, with a documented Codex Python execution limitation.**
+
+### Recovery and integrity evidence
+
+Codex initially failed before command execution with `helper_unknown_error: setup refresh had errors`. Windows sandbox logs recorded repeated `SetSecurityInfo` error 87 while applying access-control permissions to Git worktree metadata on Google Drive (`G:`). Although development worktrees were on `C:`, their shared Git metadata was on `G:`. The immediate sandbox setup failure is established; the deeper filesystem cause and its relationship to the existing `packed-refs.lock` are not confirmed.
+
+An independent repository was created at `%USERPROFILE%\source\APMG-local`. The original repository, worktrees and backups were preserved, and sandbox protection was not disabled or weakened. Backup `%USERPROFILE%\source\APMG-backup-20261209-140510` contains a verified complete-history Git bundle, exact tips for all six local branches, binary patches for uncommitted tracked changes, untracked documentation and a precautionary source-file copy. `git fsck` exited 0; all 19 compared files matched original SHA256 hashes. The original Google Drive repository was not deleted or cleaned up.
+
+The new central repository has `origin` configured with the original URL and standard fetch refspec. No fetch from GitHub, push, commit or merge was performed during migration. Remote connectivity and push permissions remain unverified.
+
+### Executed regression evidence
+
+Independent B5 and Stream B environments were created with:
+
+~~~text
+uv sync --locked --offline --python 3.12.10 --group dev
+~~~
+
+Environment: Python 3.12.10, pytest 9.2.0 and uv 0.13.1. Existing `pyproject.toml` and `uv.lock` were preserved; no dependencies changed. Workspace-specific imports were verified, and a stale `PYTHONPATH` was cleared in the manual PowerShell session.
+
+On the B5 workspace, the local virtual-environment Python executable ran:
+
+~~~powershell
+& $python -E -B -m pytest -p no:cacheprovider -q --basetemp (Join-Path $run "pytest") tests/test_agent.py tests/test_agent_completion.py tests/test_path_b_retrieval.py
+~~~
+
+Result: **23 passed in 10.02 seconds.** The previous pre-migration run was 23 passed in 64.83 seconds. These are operational observations, not a controlled benchmark; the timing difference cannot be attributed solely to migration. No tests were run during the subsequent publication step.
+
+On the Stream B workspace, its local virtual-environment Python executable ran:
+
+~~~powershell
+& $python -E -B -m pytest -p no:cacheprovider -q --basetemp (Join-Path $run "pytest") tests
+~~~
+
+Result: **339 passed, 1 warning in 91.45 seconds.** The warning was the existing `StarletteDeprecationWarning` about `httpx` usage with `starlette.testclient`; no dependency changes were made to address it. Both commands used their respective local environments and unique temporary test directories. Both workspaces retained their expected modified files, and `git diff --check` passed.
+
+### Scope and limits
+
+Codex PowerShell and Git execution were verified in the local B5 workspace. Python through its Microsoft Store-based 3.12.10 virtual environment failed inside Codex but worked in manual PowerShell. Conventional Python 3.12.3 executed through Codex with exit code 0. This suggests an interpreter or launcher compatibility issue with the sandbox; the precise cause is unknown. Preserve the existing 3.12.10 environments. Use manual PowerShell for Python tests and Codex for targeted inspection, implementation and documentation. Further interpreter troubleshooting is deferred to avoid jeopardizing the December 15 deadline.
+
+No live LLM acceptance, successful OCR recognition or fresh browser acceptance was established by these checks. Ignored runtime databases, generated frontend assets and complete demonstration runtime state are not claimed as migrated. Existing A01–A38 and M1–M6 statuses are unchanged.
+
+## 2026-12-09 — B5 commit and branch publication
+
+**B5 local implementation, regression and branch publication: VERIFIED. PR creation: complete. Teammate review, merge, live acceptance and successful OCR recognition: OPEN.**
+
+Commit `30b409e2467cdd8fd26e10d05379b53fb0f33402`, message `fix: normalize JSON-array read tool arguments`, was created on `fix/sara/readargs-json-array`. The commit contains exactly `src/agent_on_duty/agent/react.py` and `tests/test_agent.py`: 64 insertions and 3 deletions. Staged and committed whitespace checks passed. The local working directory was clean after commit.
+
+The authorized push succeeded. The remote feature branch commit matched the local commit, and remote `main` remained at `a419f379eb4476f8026f1ad3fbdea6f18492184f` immediately after the push. PR [#11](https://github.com/mohiyudheengulam-lgtm/APMG/pull/11) was created (user-confirmed).
+
+No new tests were executed during publication. The previous post-migration targeted regression result was **23 passed in 10.02 seconds**, using the existing B5 environment; the earlier pre-migration result was 23 passed in 64.83 seconds. The timings are operational observations, not controlled benchmark results. Publication added no test evidence and does not establish live acceptance, OCR recognition or merge completion.
+
+## 2026-12-09 — Current status cross-reference
+
+This evaluation preserves dated evidence and does not retroactively change earlier statuses. Current status: Stream A A38/M6 VERIFIED for the retained MVP scope; PR #10 merged; A27–A33, A36 and M5 DEFERRED. Stream B B1–B5 implementation, test and publication scopes complete; B5 commit `30b409e2467cdd8fd26e10d05379b53fb0f33402` published and PR #11 created. Review and merge, B6 live research and successful OCR acceptance, and B7 final integration/handover remain OPEN.
+
+Migration evidence remains: independent local Git repository and worktrees verified; original repository and verified backup preserved; B5 post-migration targeted tests 23 passed in 10.02 seconds; Stream B post-migration backend regression 339 passed, one existing Starlette TestClient/httpx deprecation warning, in 91.45 seconds. Codex Git/file operations work; Microsoft Store-based Python execution inside Codex remains unresolved. Run Python tests manually in PowerShell. The B3 100-second observation was a test-harness timeout; fallback-model runs were smoke tests only and live research acceptance remains inconclusive.
+
+No live-model result, successful OCR recognition, real bank payment, external email transmission or live supplier dispatch is established here. Workflow scenarios concern local authorization, local email export and human-confirmed dispatch; synthetic and scripted evidence remains labeled accordingly. For the next task and schedule, see the [end-of-session checkpoint](agent_on_duty_progress.md#2026-12-09--end-of-session-checkpoint).
+## Batch B6.1 — Mixed-invoice fixture verification (2026-12-10)
+
+**Fixture integrity: PARTIAL PASS. Successful OCR acceptance: OPEN.**
+
+Targeted PowerShell inspection confirmed the named invoice, PO and goods receipt exist in `%TEMP%\aod-b3-14f0a822ccce4cc08fff0fd7909ebe47\mixed-ocr`. Their sizes are 6,054,536, 44,736 and 43,202 bytes. SHA256 values are recorded in the progress log and handover manifest. PO and receipt exactly match seed copies by SHA256. The invoice differs as expected because it adds a synthetic image-only page to the native invoice. The saved B3 `result.json` records two physical page entries, native page 1, image-only page 2, skipped OCR due to missing Tesseract, printed controls 3685.10/700.17/4385.27 EUR and UNRELIABLE status with page-2 OCR loss. The creation script records the added row TEST-010, quantity 2, unit price 12.00, line total 24.00 and printed net 24.00. The source ground truth identifies RE-2026-10457.
+
+Limitations: the Codex Python launcher could not start the configured Microsoft Store interpreter; fallback Python had no PyMuPDF. Therefore page count, native page text equality and raster appearance were not independently rechecked in this session. Tesseract was not available. No historical matching invoice hash was supplied. These are explicit Navya acceptance checks; no successful recognition is claimed. Existing `ocr-gates.py` is relevant scripted evidence only: it asserted approval blocked, reasoned rejection accepted, one PAYMENT_BLOCKED ledger row and zero reports under missing-engine conditions.
+
+## Batch B6.2 — Reproducible OCR handover (2026-12-10)
+
+Prepared handover artifacts in `%TEMP%\AOD-B6-OCR-Handover`: synthetic fixture copies, hash manifest, ground-truth note, selected B3 creation/gate scripts and saved result, and portable README. The acceptance run is pending on Navya's OCR-enabled workstation. Record OS, branch/commit, Python/Tesseract versions, OCR languages, executable, model configuration and hashes; then preserve raw OCR, structured result, evidence verdict, physical citations and isolated backend ledger/report checks. Scripted model behavior must be labelled separately from actual OCR and live LLM results.
+
+No tests or application execution ran in this batch: PowerShell file/hash inspection only. `Get-Command` found no `pdftotext`, `pdfinfo` or `tesseract`. The targeted Python import failed (`ModuleNotFoundError: No module named 'fitz'`); the project venv launcher failed before startup. Do not spend time on interpreter troubleshooting. No full regression ran. B6 is NOT VERIFIED until successful OCR and required live research acceptance evidence exist. B1/B2 unpublished Stream B functionality must be integrated before claiming full-candidate acceptance; teammate-reported main results are not independently verified.
+
+### Handover finalization — 2026-12-10
+
+Corrected the documented gate invocation and separated prior missing-engine evidence from successful OCR acceptance. Added a PDF integrity/render script and a successful-OCR backend script that requires page-2 OCR success, records the actual saved verdict, fails on unexpected RELIABLE evidence, and checks approval/rejection plus isolated ledger/report outcomes. Its finish-only model is scripted and explicitly not live LLM evidence. Windows/macOS shell instructions point to the same fixture and correct positional arguments. Three scripts passed syntax compilation. The ZIP at `%USERPROFILE%\source\AOD-B6-OCR-Handover.zip` has SHA256 `DF03FAF808D35FCDBAC4CF0CB5741CA252786F622539E2493369DDB61CA0354D`; the archive contains exactly 13 intended entries and no runtime databases/caches/secrets. Python execution was available but PyMuPDF import failed, so page-level PDF inspection/render and actual OCR remain pending; no tests or dependencies were run/installed. Do not mark B6 VERIFIED.
+
+## 2026-12-10 — B7.2–B7.3 integration candidate
+
+The original workspace remains on `feature/sara/extraction-page-refs` at `a419f379eb4476f8026f1ad3fbdea6f18492184f` with the same 14 unstaged files. All 14 SHA256 hashes matched after integration. The verified reverse-applicable patch is `%USERPROFILE%\source\APMG-local-stream-b-B7.1-preserve.patch`, SHA256 `C5393348A8151BAC136725FFAB007EA3ED687731C746DF4751FF30C540BB8E42`.
+
+Fetched main at `0af83e7b0e1aeed60dfef9da5a48ccc56cb2a155`. The uncommitted candidate is in `%USERPROFILE%\source\APMG-local-stream-b-integration` on `feature/sara/stream-b-integration-20261210` at that base. Reviewed hunks for six production files, two test files and six documentation files applied cleanly. The B1/B2 hunks in react.py, extract.py and pipeline.py occupy separate sections from the upstream changes. The preservation patch has no ReadArgs normalization hunk. The single shared B5 normalizer, upstream tests, OCR language selection, document-type fallback and cache version 2 remain in place. Benchmark inputs and settings are unchanged.
+
+The project venv launcher exited 101 before importing Python modules. Targeted tests and full regression are pending. Use the existing original workspace venv from the integration root, set PYTHONPATH to the integration src and verify module paths, then run the B1/B2 targeted validation set above/in the evaluation plus tests/test_ocr_language_and_read_args.py using a fresh temporary AOD_HOME and pytest basetemp. Run the full tests directory only after targeted tests pass, with a second fresh AOD_HOME and basetemp. Retain the output, versions, timings and warnings. The reported upstream 334 tests and 24-package comparison remain teammate evidence.
+
+B6 real OCR and live research acceptance remain pending on the combined candidate. Use the validated B6 archive and record the eventual candidate commit once authorized and created. B7 and publication remain pending. Review implementation and tests together, then review the documentation separately before authorizing commits and a feature branch PR.
+
+## 2026-12-10 — B7.4 candidate review
+
+Implementation and regression are complete for the tested candidate on feature/sara/stream-b-integration-20261210, based on 0af83e7b0e1aeed60dfef9da5a48ccc56cb2a155. The developer ran the suites in the existing PowerShell environment with Python 3.12.10 (64-bit AMD64) and pytest 9.2.0. PYTHONPATH and the verified imports for agent_on_duty, pipeline, evidence, react, check, extract and path_b resolved to integration src. Each suite used a separate temporary AOD_HOME and pytest basetemp.
+
+The saved logs under %TEMP%\aod-b7-ce0fa44d760e410b9c16e792d5c58fc2 corroborate 166 passed in targeted/pytest.log (33.04 s, developer-reported wall time 34.3462973 s) and 356 passed in full/pytest.log (84.20 s, wall time 85.2625543 s). Both exited successfully with zero failures, one skip and one StarletteDeprecationWarning about httpx with starlette.testclient. The warning remains a dependency maintenance item. The 339 passes were the prior Stream B baseline. The 334 passes and unchanged extraction across 24 packages were teammate-reported main evidence. These counts do not measure benchmark accuracy.
+
+The skipped test is test_ocr_language_and_read_args.py::test_mixed_invoice_keeps_native_text_and_ocr_page_evidence. It skips if Tesseract is unavailable or if the German language pack is unavailable. The logs omit the exact reason. Use pytest -rs on that node alone in the original test environment to distinguish the two conditions. Real OCR and live research acceptance remain outstanding.
+
+Final review confirmed the original HEAD and 14 file hashes, the single shared B5 normalization, upstream OCR and cache changes, and unchanged benchmark inputs and settings. The reviewed diff is confined to the six B1/B2 modules, two test files and six documentation files. Publication requires authorization for the implementation and test commit, the documentation commit, and the feature branch push and PR. Supply the published candidate SHA to Navya with the existing B6 handover archive. Overall B6 and B7 remain open.
+
+The executed commands used the original workspace's .venv interpreter. With PATH and PYTHONPATH set as described above, the targeted command was:
+
+~~~powershell
+$py = (Join-Path $env:USERPROFILE 'source\APMG-local-stream-b\.venv\Scripts\python.exe')
+$run = (Join-Path $env:TEMP 'aod-b7-ce0fa44d760e410b9c16e792d5c58fc2')
+$target = Join-Path $run 'targeted'
+$full = Join-Path $run 'full'
+$env:PYTHONPATH = Join-Path $PWD 'src'
+$env:AOD_HOME = Join-Path $target 'home'
+& $py -B -m pytest -p no:cacheprovider -q --basetemp (Join-Path $target 'pytest') tests/test_agent_completion.py tests/test_agent.py tests/test_extraction.py tests/test_ocr_failure_handling.py tests/test_ocr_language_and_read_args.py tests/test_path_a.py tests/test_path_a_scope.py tests/test_path_b.py tests/test_path_b_retrieval.py tests/test_calc.py tests/test_calc_round2.py tests/test_calc_edge_cases.py tests/test_evidence_reliability.py tests/test_post_approval_integration.py tests/test_benchmark_validation.py tests/test_workflow_api.py 2>&1 | Tee-Object (Join-Path $target 'pytest.log')
+$env:AOD_HOME = Join-Path $full 'home'
+& $py -B -m pytest -p no:cacheprovider -q --basetemp (Join-Path $full 'pytest') tests 2>&1 | Tee-Object (Join-Path $full 'pytest.log')
+~~~
+
+## B7.4 publication preparation
+
+Implementation commit: 814ab6f3910261bdd7f0bec24b2029d0c3805179. Base: 0af83e7b0e1aeed60dfef9da5a48ccc56cb2a155. Feature branch: feature/sara/stream-b-integration-20261210. The documentation commit is separate. Targeted regression passed 166 tests in 33.04 s and full regression passed 356 tests in 84.20 s, each with zero failures, one skip and the known Starlette httpx warning. One real mixed-invoice OCR test was skipped. The exact runtime skip reason was not captured; the test's documented skip conditions are unavailable Tesseract or unavailable German OCR language data. Publication, team review, successful real OCR and live research acceptance remain outstanding.
