@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Iterable
 
 import pymupdf
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, PrivateAttr, model_validator
 
 from agent_on_duty.schemas import GoodsReceipt, Invoice, LineItem, PurchaseOrder, SourceRef, Surcharge
 
@@ -63,6 +63,11 @@ class PageText(BaseModel):
 
 
 class ExtractedDocument(BaseModel):
+    _row_witnesses: dict[tuple[int, str], list[str]] = PrivateAttr(default_factory=dict)
+
+    def row_witnesses(self, page: int, identifier: str) -> list[str]:
+        return self._row_witnesses.get((page, identifier), [])
+
     filename: str
     doc_type: DocType
     title: str = ""
@@ -546,12 +551,27 @@ def _lines(items: list[dict], doc_type: DocType, ref: SourceRef, priced: bool) -
     return out
 
 
+def _native_witnesses(page: pymupdf.Page, identifiers: set[str]) -> dict[str, list[str]]:
+    """Text of geometric rows containing an exact parsed identifier."""
+    witnesses = {}
+    for words in _rows_of(_words(page)).values():
+        printed = " ".join(word[4] for word in words)
+        for identifier in identifiers:
+            if not any(word[4] == identifier for word in words) and not printed.startswith(identifier + " "):
+                continue
+            bounds = pymupdf.Rect(min(w[0] for w in words), min(w[1] for w in words),
+                                  max(w[2] for w in words), max(w[3] for w in words))
+            witnesses.setdefault(identifier, []).append(norm(page.get_textbox(bounds)))
+    return witnesses
+
+
 def extract_document(path: Path, *, source_pages: bool = False) -> ExtractedDocument:
     doc = pymupdf.open(path)
     pages = _page_texts(doc)
     doc_type, title = classify(doc[0], pages[0].text)
     ref = SourceRef(document=path.name, page=1)
     record = None
+    witnesses = {}
     if doc_type in QTY_ROLE:
         locale = detect_locale([w[4] for page in doc for w in _words(page)])
         lines, surcharges, carry = [], [], None
@@ -562,6 +582,11 @@ def extract_document(path: Path, *, source_pages: bool = False) -> ExtractedDocu
             if doc_type == DocType.INVOICE:
                 surcharges.extend(Surcharge(label=label, amount=amount, source=page_ref)
                                   for label, amount in page_charges)
+            if source_pages and not pages[page.number].ocr:
+                identifiers = {item["item_no"] for item in page_items}
+                identifiers.update(label for label, _ in page_charges)
+                for identifier, rows in _native_witnesses(page, identifiers).items():
+                    witnesses[(page_ref.page, identifier)] = rows
             carry = header or carry
         p = doc[0]
         po_no = _label_value(p, ["Your order no\\.", "Customer PO", "PO number", "Purchase order no\\.", "PURCHASE ORDER",
@@ -579,7 +604,9 @@ def extract_document(path: Path, *, source_pages: bool = False) -> ExtractedDocu
                              po_number=po_no, vendor="", lines=lines,
                              surcharges=surcharges,
                              tax_rate=Decimal(vat.group(1)) if vat else None, source=ref)
-    return ExtractedDocument(filename=path.name, doc_type=doc_type, title=title, pages=pages, record=record)
+    extracted = ExtractedDocument(filename=path.name, doc_type=doc_type, title=title, pages=pages, record=record)
+    extracted._row_witnesses = witnesses
+    return extracted
 
 
 def extract_package(package_dir: Path, *, source_pages: bool = False) -> ExtractedPackage:
