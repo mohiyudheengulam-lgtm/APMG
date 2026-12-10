@@ -14,6 +14,7 @@ import tempfile
 import unicodedata
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
+from functools import lru_cache
 from pathlib import Path
 from typing import Iterable
 
@@ -179,8 +180,9 @@ def _ocr_page(page: pymupdf.Page) -> tuple[str, OCRStatus, str | None]:
         with tempfile.TemporaryDirectory() as tmp:
             img = Path(tmp) / "page.png"
             page.get_pixmap(dpi=300).save(img)
+            lang = _ocr_language()
             result = subprocess.run(
-                ["tesseract", str(img), "-", "--psm", "6"],
+                ["tesseract", str(img), "-", "--psm", "6", *(["-l", lang] if lang else [])],
                 capture_output=True, text=True, timeout=60,
             )
     except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
@@ -214,6 +216,25 @@ def _page_texts(doc: pymupdf.Document) -> list[PageText]:
     return out
 
 
+PREFERRED_OCR_LANGS = ("deu", "eng")
+
+
+@lru_cache(maxsize=1)
+def _ocr_language() -> str | None:
+    """Return available preferred Tesseract languages, or use its default."""
+    try:
+        listing = subprocess.run(
+            ["tesseract", "--list-langs"], capture_output=True, text=True, timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if listing.returncode:
+        return None
+    installed = set((listing.stdout or "").split())
+    wanted = [lang for lang in PREFERRED_OCR_LANGS if lang in installed]
+    return "+".join(wanted) or None
+
+
 def classify(page: pymupdf.Page, text: str) -> tuple[DocType, str]:
     """The largest text on page 1 that names a document type decides (bodies mention other types too)."""
     spans = []
@@ -233,9 +254,10 @@ def classify(page: pymupdf.Page, text: str) -> tuple[DocType, str]:
         for pattern, doc_type in TITLE_PATTERNS:
             if pattern.search(joined):
                 return doc_type, joined[:120]
-    for pattern, doc_type in TITLE_PATTERNS:  # fallback: earliest mention in the text
-        if pattern.search(text[:600]):
-            return doc_type, ""
+    hits = [(match.start(), i, doc_type) for i, (pattern, doc_type) in enumerate(TITLE_PATTERNS)
+            if (match := pattern.search(text[:600]))]
+    if hits:
+        return min(hits)[2], ""
     raise ValueError("unrecognised document type")
 
 
