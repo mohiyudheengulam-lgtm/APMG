@@ -127,18 +127,14 @@ def prepare(package_dir: Path, path: str, index_root: Path, rebuild: bool = Fals
     return stats
 
 
-def retrieval_for(package_dir: Path, path: str, index_root: Path, lib: Path = library.LIBRARY, *,
-                  workstation: bool = False) -> PathATools | PathBTools:
+def retrieval_for(package_dir: Path, path: str, index_root: Path, lib: Path = library.LIBRARY) -> PathATools | PathBTools:
     out = index_root / path / package_dir.name
     build = json.loads((out / "build.json").read_text())
     cs = [c for c in (library.get(cid, lib) for cid in build.get("contracts", [])) if c]
     if path == "A":
         indexes = [PathAIndex.load(out)] + [PathAIndex.load(contract_index(c, "A", index_root, lib)) for c in cs]
         return PathATools(MultiIndex(indexes))
-    return PathBTools(
-        PathBBundle(out, mounts=_mounts(cs, index_root, lib)),
-        normalize_json_path_arrays=workstation,
-    )
+    return PathBTools(PathBBundle(out, mounts=_mounts(cs, index_root, lib)))
 
 
 def verify(package_dir: Path, path: str, index_root: Path, writer: RecommendationWriter | None = None,
@@ -154,12 +150,8 @@ def verify(package_dir: Path, path: str, index_root: Path, writer: Recommendatio
     check = check_package(pkg, package_dir)
     completeness = check_completeness(pkg) if workstation else []
     use_assisted = assisted and check.status == "verified" and all(c.ok for c in completeness)
-    verifier = Verifier(
-        package_dir.name,
-        retrieval_for(package_dir, path, index_root, lib, workstation=workstation),
-        documents=build.get("documents"),
-        assisted=pkg if use_assisted else None,
-    )
+    verifier = Verifier(package_dir.name, retrieval_for(package_dir, path, index_root, lib), documents=build.get("documents"),
+                        assisted=pkg if use_assisted else None)
     verifier.run.extraction_check = check.model_dump()
     package_report = ocr_report(pkg.documents, source_id=package_dir.name, source_type="package")
     for source in package_report["documents"]:

@@ -1,10 +1,7 @@
-import json
 from pathlib import Path
 
-import pytest
 import yaml
 
-from agent_on_duty import pipeline
 from agent_on_duty.agent.react import PathBTools
 from agent_on_duty.extraction.extract import DocType, ExtractedDocument, OCRStatus, PageText
 from agent_on_duty.retrieval.path_b import PathBBundle, _text_concept, convert_contract
@@ -35,47 +32,6 @@ def test_read_tool_reads_and_parses_a_concept_once(tmp_path, monkeypatch):
     assert "# Invoice" in text
     assert ("invoice.pdf", 1) in seen
     assert reads == [concept]
-
-
-def test_json_array_path_normalization_is_workstation_only(tmp_path):
-    concept = tmp_path / "invoice.md"
-    concept.write_text("# Invoice\n")
-    bundle = PathBBundle(tmp_path)
-    args = {"paths": '["invoice.md"]'}
-
-    workstation = PathBTools(bundle, normalize_json_path_arrays=True)
-    text, _ = workstation.call("read", args)
-    assert "# Invoice" in text
-
-    benchmark = PathBTools(bundle)
-    with pytest.raises(FileNotFoundError, match=r"\[\"invoice.md\"\]"):
-        benchmark.call("read", args)
-
-
-def test_json_array_path_normalization_rejects_invalid_arrays(tmp_path):
-    tools = PathBTools(PathBBundle(tmp_path), normalize_json_path_arrays=True)
-
-    for value in ('[not json', '["invoice.md", 3]'):
-        with pytest.raises(ValueError):
-            tools.call("read", {"paths": value})
-
-    with pytest.raises(ValueError, match="give 'paths'"):
-        tools.call("read", {"paths": "[]"})
-
-
-def test_retrieval_factory_enables_normalization_only_for_workstation(tmp_path):
-    package_dir = tmp_path / "package"
-    bundle_dir = tmp_path / "index" / "B" / package_dir.name
-    bundle_dir.mkdir(parents=True)
-    (bundle_dir / "build.json").write_text(json.dumps({"contracts": []}))
-
-    benchmark = pipeline.retrieval_for(package_dir, "B", tmp_path / "index", lib=tmp_path / "library")
-    workstation = pipeline.retrieval_for(
-        package_dir, "B", tmp_path / "index", lib=tmp_path / "library", workstation=True,
-    )
-
-    assert not benchmark.normalize_json_path_arrays
-    assert workstation.normalize_json_path_arrays
 
 
 def test_cached_metadata_refreshes_when_concept_changes(tmp_path):
