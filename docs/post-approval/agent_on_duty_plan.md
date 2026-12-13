@@ -1,6 +1,6 @@
 # Agent on Duty --- Individual development plan
 
-**Version:** 1.3 | **Updated:** 2026-12-09 | **Owner:** Sara | **Status:** Stream A MVP retained scope verified through A38/M6 and PR #10 merged. Stream B B1–B5 implementation, testing and publication scopes completed; B5 PR #11 review/merge, B6 live/OCR acceptance and B7 final integration/handover remain open. See the dated [current session checkpoint](agent_on_duty_progress.md#2026-12-09--end-of-session-checkpoint) for authoritative current status; earlier snapshots below are historical.
+**Version:** 1.3 | **Updated:** 2026-12-13 | **Owner:** Sara | **Status:** Stream A retained MVP scope verified through A38/M6 and PR #10 merged. Stream B candidate published for review in PR #12. The B6 portable script correction is VERIFIED within its correction and validation scope. B6 remains OPEN for German demo-workstation OCR and the live research matrix. Overall B7 remains OPEN for PR #12 review and approved merge, benchmark baseline agreement and final handover closeout. See the [December 13 checkpoint](agent_on_duty_progress.md#2026-12-13--b6-portable-correction-validation-and-handover).
 
 ## Objective and scope
 

@@ -428,3 +428,19 @@ The corroborated targeted regression recorded 166 passed in 33.04 seconds. Full 
 B6 and overall B7 remain open. On the exact published candidate, complete independent fixture integrity verification and real OCR acceptance. Return workstation and software details, Tesseract version and languages, physical-page OCR and extraction results, native financial controls, the saved reliability verdict, and payment authorization and supplier report gate outcomes. Record live research acceptance separately. Benchmark equivalence, PR review and approved merge, and ChatGPT project documentation synchronization remain pending.
 
 Begin the next session with incoming teammate acceptance evidence and PR review feedback. Investigate new defects, failed acceptance criteria, changed team code or unresolved review findings. Prioritize acceptance, benchmark coordination, handover and demonstration preparation. Reuse the completed repository audit, B1/B2 implementation, B5 normalization, missing-engine investigation, B6 fixture preparation, integration, regression and publication evidence. Additional features require approval.
+
+## 2026-12-12 — Corrected B6 portable package
+
+The original archive remains at `%USERPROFILE%\source\AOD-B6-OCR-Handover.zip`, SHA256 `DF03FAF808D35FCDBAC4CF0CB5741CA252786F622539E2493369DDB61CA0354D`. The corrected local archive is `%TEMP%\AOD-B6-OCR-Handover-corrected-20261212.zip`, SHA256 `D112605B3A44FBF7CD7CC7B62532DA942549CD60F1B5B36BCA7B3BDC71F94815`.
+
+The two scripts are portable archive entries. In `acceptance.py`, the `page2.ocr_status.value` check now expects `"success"`. In `successful_ocr_backend_gate.py`, the `page2.get("ocr_status")` check expects the same value. Archive comparison confirmed the same 13 entries and exact content equality for the other 11, including the README, fixture manifest and historical B3 evidence. All three PDFs matched the manifest. The README describes the checks without embedding a status literal, and the manifest contains fixture hashes only.
+
+[Mohi's macOS results](agent_on_duty_evaluation.md#2026-12-12--b6-teammate-ocr-evidence) cover fixture structure, English OCR on the image-only page, the UNCERTAIN verdict and the scripted backend safeguard. Mohi also reported 356 passes, one skip, identical benchmark extraction to main across 24 packages and clean merge compatibility.
+
+Use the corrected archive for the demo workstation run. After extraction, set the README's `$handover` variable to the corrected package's extraction directory. Run Python syntax validation manually in the existing PowerShell environment because Microsoft Store Python execution inside Codex remains unresolved. Run the fixture, OCR and scripted backend checks with German OCR language data and return environment details, native financial controls, physical-page outputs, verdict and gate results. Complete the agreed live research matrix separately and retain its audit JSONs and timings. B6 and overall B7 remain OPEN. Close PR #12 review and approved merge, capture benchmark equivalence evidence for the agreed baseline, and finish the handover and documentation synchronization.
+
+## 2026-12-13 — Validated package delivery
+
+The permanent corrected archive is `C:\Users\saray\source\AOD-B6-OCR-Handover-corrected-20261212.zip`. Sara’s manual SHA256 comparison returned `True` against `D112605B3A44FBF7CD7CC7B62532DA942549CD60F1B5B36BCA7B3BDC71F94815`. Both corrected scripts passed manual `py_compile` with exit code 0. The portable script correction is **VERIFIED** within its correction and validation scope.
+
+Sara sent the corrected package and PR #12 link to Mohi and Navya, and requested German-enabled demo workstation acceptance from Navya. Use the permanent copy for the workstation checks described above. B6 and overall B7 remain **OPEN**. German OCR, the live research matrix, PR #12 review and approved merge, benchmark baseline agreement and final handover closeout are pending.

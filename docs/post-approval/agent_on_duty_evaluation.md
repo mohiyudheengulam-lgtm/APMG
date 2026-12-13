@@ -1078,3 +1078,23 @@ The corroborated targeted regression recorded 166 passed in 33.04 seconds. Full 
 B6 and overall B7 remain open. On the exact published candidate, complete independent fixture integrity verification and real OCR acceptance. Return workstation and software details, Tesseract version and languages, physical-page OCR and extraction results, native financial controls, the saved reliability verdict, and payment authorization and supplier report gate outcomes. Record live research acceptance separately. Benchmark equivalence, PR review and approved merge, and ChatGPT project documentation synchronization remain pending.
 
 Begin the next session with incoming teammate acceptance evidence and PR review feedback. Investigate new defects, failed acceptance criteria, changed team code or unresolved review findings. Prioritize acceptance, benchmark coordination, handover and demonstration preparation. Reuse the completed repository audit, B1/B2 implementation, B5 normalization, missing-engine investigation, B6 fixture preparation, integration, regression and publication evidence. Additional features require approval.
+
+## 2026-12-12 — B6 teammate OCR evidence
+
+Mohi reported these results for candidate `9286933bc770fefc5fa4db34aef49afcf6df8c37` on macOS with Tesseract 5.5.5, `eng` and `osd` installed, and `deu` absent. Both portable scripts initially failed their status check. Mohi reran with only the expected status changed from `"succeeded"` to `"success"`.
+
+| Check | Teammate-reported result |
+| --- | --- |
+| Fixture | Hashes and structure passed. The invoice has two physical pages. Page 1 matches the native-text seed and page 2 is image-only. |
+| Real OCR | Recognized `OCR row TEST-010 2 12.00 24.00` and `Net 24.00` on physical invoice page 2. Physical-page attribution was correct. |
+| Evidence verdict | UNCERTAIN because structured OCR values remain unverified and reconciliation is partial. |
+| Backend safeguards | Approval HTTP 409. Reasoned rejection HTTP 200 without a supplier report. Exactly one `PAYMENT_BLOCKED` ledger outcome and zero report versions. The gate used a scripted finish-only model. |
+| Regression and benchmark extraction | 356 passed, 1 skipped. Extraction identical to main across 24 packages. Clean merge compatibility reported. |
+
+Local checks confirmed the enum and verified archive contents and fixture SHA256 values. The reported PDF structure, OCR, backend, regression and benchmark results were supplied by Mohi. German OCR on the demo workstation and the live research matrix remain OPEN. The scripted gate provides backend policy evidence. Live LLM acceptance requires its own matrix evidence.
+
+## 2026-12-13 — B6 portable script validation
+
+Sara reported that the full SHA256 comparison for the permanent archive copy returned `True` against `D112605B3A44FBF7CD7CC7B62532DA942549CD60F1B5B36BCA7B3BDC71F94815`. Both `acceptance.py` and `successful_ocr_backend_gate.py` passed manual `py_compile` with exit code 0. No local OCR, live LLM or regression tests were executed during this validation.
+
+The portable acceptance script correction is **VERIFIED** within the status comparison, archive and fixture integrity, and syntax validation scope. Mohi’s December 12 results remain teammate-reported execution evidence. German demo-workstation OCR and the live research matrix remain **OPEN**.

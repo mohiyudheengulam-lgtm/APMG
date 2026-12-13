@@ -1030,3 +1030,17 @@ The corroborated targeted regression recorded 166 passed in 33.04 seconds. Full 
 B6 and overall B7 remain open. On the exact published candidate, complete independent fixture integrity verification and real OCR acceptance. Return workstation and software details, Tesseract version and languages, physical-page OCR and extraction results, native financial controls, the saved reliability verdict, and payment authorization and supplier report gate outcomes. Record live research acceptance separately. Benchmark equivalence, PR review and approved merge, and ChatGPT project documentation synchronization remain pending.
 
 Begin the next session with incoming teammate acceptance evidence and PR review feedback. Investigate new defects, failed acceptance criteria, changed team code or unresolved review findings. Prioritize acceptance, benchmark coordination, handover and demonstration preparation. Reuse the completed repository audit, B1/B2 implementation, B5 normalization, missing-engine investigation, B6 fixture preparation, integration, regression and publication evidence. Additional features require approval.
+
+## 2026-12-12 — B6 teammate OCR acceptance checkpoint
+
+Mohi ran published candidate `9286933bc770fefc5fa4db34aef49afcf6df8c37` on macOS with Tesseract 5.5.5 and `eng` and `osd` language packs (`deu` absent). Both portable scripts initially compared the status against `"succeeded"`. The application enum defines `OCRStatus.SUCCEEDED.value` as `"success"`. After changing those two comparisons, Mohi reported passing fixture structure and real OCR with correct physical-page attribution, an UNCERTAIN verdict, and successful backend safeguard checks. See the [reported results](agent_on_duty_evaluation.md#2026-12-12--b6-teammate-ocr-evidence).
+
+Mohi also reported 356 passed and 1 skipped, identical benchmark extraction to main across 24 packages, and clean merge compatibility. The December 10 regression evidence remains the existing locally corroborated record. December 12 local checks covered the enum, exact archive changes and fixture hashes. Python execution, OCR, live model calls and regression were not performed locally for this checkpoint.
+
+B6 remains OPEN for German OCR acceptance on the demo workstation and the live research matrix. Overall B7 remains OPEN for PR #12 review, acceptance closeout and approved merge, plus final handover and documentation synchronization. See the [corrected package and next steps](agent_on_duty_handover.md#2026-12-12--corrected-b6-portable-package).
+
+## 2026-12-13 — B6 portable correction validation and handover
+
+The portable acceptance script correction is **VERIFIED** for the two status comparisons, archive and fixture integrity, and manual Python syntax validation. The December 13 manual SHA256 comparison for the permanent archive copy returned `True`, and both corrected scripts passed `py_compile` with exit code 0. See the [validation record](agent_on_duty_evaluation.md#2026-12-13--b6-portable-script-validation).
+
+The corrected package and PR #12 link were sent to Mohi and Navya. Navya was asked to run German OCR acceptance on the demo workstation. B6 remains **OPEN** for that run and the live research matrix. Overall B7 remains **OPEN** for PR #12 review and approved merge, benchmark baseline agreement and final handover closeout. See the [permanent archive location](agent_on_duty_handover.md#2026-12-13--validated-package-delivery).
