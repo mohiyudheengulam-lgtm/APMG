@@ -444,3 +444,19 @@ Use the corrected archive for the demo workstation run. After extraction, set th
 The permanent corrected archive is `C:\Users\saray\source\AOD-B6-OCR-Handover-corrected-20261212.zip`. Sara’s manual SHA256 comparison returned `True` against `D112605B3A44FBF7CD7CC7B62532DA942549CD60F1B5B36BCA7B3BDC71F94815`. Both corrected scripts passed manual `py_compile` with exit code 0. The portable script correction is **VERIFIED** within its correction and validation scope.
 
 Sara sent the corrected package and PR #12 link to Mohi and Navya, and requested German-enabled demo workstation acceptance from Navya. Use the permanent copy for the workstation checks described above. B6 and overall B7 remain **OPEN**. German OCR, the live research matrix, PR #12 review and approved merge, benchmark baseline agreement and final handover closeout are pending.
+
+## 2026-12-13 — Individual handover checkpoint
+
+Individual handover is due **December 15, 2026**. The final demonstration is **December 22, 2026**. This checkpoint is ready for review with the team-dependent acceptance items listed below.
+
+| Item | Current record |
+| --- | --- |
+| Stream A | Retained A38/M6 scope VERIFIED. PR #10 merged at `a419f379eb4476f8026f1ad3fbdea6f18492184f`. |
+| Stream B | Implementation `814ab6f3910261bdd7f0bec24b2029d0c3805179`. Published acceptance candidate `9286933bc770fefc5fa4db34aef49afcf6df8c37` is the candidate Mohi tested on December 12. [PR #12](https://github.com/mohiyudheengulam-lgtm/APMG/pull/12) is on `feature/sara/stream-b-integration-20261210` and awaits review and approved merge. |
+| Documentation | Latest published documentation checkpoint `707001fdae7b15260d4abdea49e7f5736ef7c4d6` follows the tested candidate. Sara confirmed ChatGPT project documentation synchronization completed after that publication. |
+| OCR package | The corrected archive and PR #12 link were delivered to Mohi and Navya. The permanent copy is `C:\Users\saray\source\AOD-B6-OCR-Handover-corrected-20261212.zip`. SHA256 `D112605B3A44FBF7CD7CC7B62532DA942549CD60F1B5B36BCA7B3BDC71F94815` matched. All three fixture hashes were preserved and both corrected scripts passed syntax validation. |
+| Navya | German OCR acceptance on the demo workstation requested. Results pending. |
+| Mohi | Sara confirmed sending the request for the four-run Mac research matrix covering both seeds on both paths. Results pending. [Run and evidence requirements](agent_on_duty_evaluation.md#b6-live-acceptance-requirements) |
+| Benchmark | Agree on the frozen baseline before official bench1. Mohi’s 24-package extraction comparison is teammate-reported. |
+
+The retained Stream A demo, integrated regression evidence and portable script correction are ready to hand over. **B6 remains OPEN** for both teammate results. **Overall B7 remains OPEN** for review, approved merge, benchmark baseline agreement and acceptance closeout. Record any results received before December 15 and carry pending items forward explicitly.

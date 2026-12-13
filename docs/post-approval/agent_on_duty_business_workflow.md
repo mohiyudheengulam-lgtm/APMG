@@ -1,6 +1,6 @@
 # Agent on Duty — Business workflow and architecture reference
 
-**Version:** 2.3 | **Updated:** 2026-12-09 | **Status:** Retained Stream A workflow verified through A38/M6; PR #10 merged. Stream B B1–B5 implementation, test and publication scopes complete; B5 PR review/merge, B6 live/OCR acceptance and B7 integration/handover remain open. See the [current progress checkpoint](agent_on_duty_progress.md#2026-12-09--end-of-session-checkpoint). This document describes workflow policy and historical implementation evidence; dated evidence is not retroactively changed.
+**Version:** 2.3 | **Updated:** 2026-12-13 | **Status:** Retained Stream A workflow verified through A38/M6. Stream B candidate published in PR #12. B6 and overall B7 remain OPEN. See the [December 13 implementation status](#current-implementation-status--2026-12-13).
 
 ## 1. Scope and existing integration
 
@@ -236,3 +236,9 @@ The workstation classified the image-only second page as unreadable when Tessera
 The Stream A MVP remains verified for its retained scope: A38 and M6 VERIFIED, PR #10 merged. A27–A33, A36 and M5 remain deferred. Stream B B1–B5 implementation, testing and publication scopes are complete; B5 commit `30b409e2467cdd8fd26e10d05379b53fb0f33402` is published and PR #11 was created. Teammate review and merge, B6 live acceptance and successful OCR recognition, and B7 final integration/handover remain open. B3 live research is inconclusive: the 100-second timeout was imposed by the test harness, and fallback-model runs are smoke-test evidence only. Do not treat either as an application timeout or live acceptance.
 
 The workflow records **local payment authorization**, not actual bank payment. Email work records a local draft/export, not actual email transmission. Dispatch is a separate human-confirmed simulated workflow event; scripted and synthetic results are not live vendor or payment actions. See the progress checkpoint and handover for current workspace, migration, test evidence, deadlines and next task.
+
+### Current implementation status — 2026-12-13
+
+The retained Stream A workflow remains VERIFIED through A38/M6 and merged PR #10. The integrated Stream B candidate is published in PR #12. The portable OCR script correction is VERIFIED within its correction and validation scope. German demo-workstation OCR and live research acceptance remain OPEN under B6. PR review, approved merge, benchmark baseline agreement and handover closeout remain OPEN under overall B7. [Current handover checkpoint](agent_on_duty_handover.md#2026-12-13--individual-handover-checkpoint)
+
+Successful OCR can supply readable text and physical-page evidence. Reliable structured evidence still requires corroboration. Mohi reported successful English OCR with partial reconciliation and unverified structured values, so the saved verdict stayed UNCERTAIN and approval was blocked. The manager could record a reasoned rejection and local payment block without generating a supplier report. The human decision, local ledger, exact-version report approval, local export and separate dispatch confirmation continue to follow the policies above. [Teammate evaluation](agent_on_duty_evaluation.md#2026-12-12--b6-teammate-ocr-evidence)

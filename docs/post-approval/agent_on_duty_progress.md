@@ -1044,3 +1044,11 @@ B6 remains OPEN for German OCR acceptance on the demo workstation and the live r
 The portable acceptance script correction is **VERIFIED** for the two status comparisons, archive and fixture integrity, and manual Python syntax validation. The December 13 manual SHA256 comparison for the permanent archive copy returned `True`, and both corrected scripts passed `py_compile` with exit code 0. See the [validation record](agent_on_duty_evaluation.md#2026-12-13--b6-portable-script-validation).
 
 The corrected package and PR #12 link were sent to Mohi and Navya. Navya was asked to run German OCR acceptance on the demo workstation. B6 remains **OPEN** for that run and the live research matrix. Overall B7 remains **OPEN** for PR #12 review and approved merge, benchmark baseline agreement and final handover closeout. See the [permanent archive location](agent_on_duty_handover.md#2026-12-13--validated-package-delivery).
+
+## 2026-12-13 — Individual handover readiness and consolidation
+
+The readiness review rated five of eight areas READY and three PARTIAL before consolidation. Contributions and scope, setup and startup, testing evidence, limitations and deferred work, and demonstration scenarios were ready. Git reference consolidation, Section 5 integrated architecture and team acceptance dependencies were partial.
+
+This update consolidates the published refs and evidence provenance in the handover, documents the shared B5 tool argument normalization and its place alongside B1/B2 and the Stream A safeguards in Section 5, and records the current workflow status. Git references and the integrated architecture are ready for handover review. Sara confirmed ChatGPT project documentation synchronization after publication of `707001fdae7b15260d4abdea49e7f5736ef7c4d6`.
+
+Both B6 acceptance activities are delegated. Navya has the German demo-workstation OCR request and Mohi has the four-run Mac research matrix request. Both results are pending and **B6 remains OPEN**. **Overall B7 remains OPEN** for review and approved merge of PR #12, benchmark baseline agreement and final acceptance closeout. Hand over the individual evidence by December 15 with pending team items explicit, then incorporate returned evidence for the December 22 demonstration. [Current handover checkpoint](agent_on_duty_handover.md#2026-12-13--individual-handover-checkpoint)
