@@ -22,6 +22,7 @@ import ollama
 ROOT = Path(__file__).resolve().parents[1]
 RESULTS = ROOT / "results"
 BENCH = RESULTS / "bench1"
+INDEX = ROOT / "data" / "index"
 OLLAMA_SETTINGS = {"OLLAMA_NUM_PARALLEL": "1", "OLLAMA_FLASH_ATTENTION": "1", "OLLAMA_KV_CACHE_TYPE": "q8_0"}
 MODELS = ("qwen3:1.7b", "nomic-embed-text")
 
@@ -58,16 +59,19 @@ def preflight() -> list[str]:
 
 
 def archive_stale_results(commit: str):
+    """A new commit gets fresh indexes (built and timed by this code) and an empty results/bench1."""
     manifest = BENCH / "manifest.json"
-    if not BENCH.exists():
-        return
     previous = json.loads(manifest.read_text()).get("source_control", {}).get("commit") if manifest.exists() else None
     if previous == commit:
         print(f"Resuming bench1 for commit {commit[:7]}.")
         return
-    target = RESULTS / f"bench1-archived-{(previous or 'unknown')[:7]}-{datetime.now():%Y%m%d-%H%M%S}"
-    BENCH.rename(target)
-    print(f"Moved previous results/bench1 (commit {(previous or 'unknown')[:7]}) to {target.name}.")
+    if INDEX.exists():  # generated cache (gitignored); stale builds can lack fields the runner needs
+        shutil.rmtree(INDEX)
+        print("Cleared data/index so every package is prepared by this commit.")
+    if BENCH.exists():
+        target = RESULTS / f"bench1-archived-{(previous or 'unknown')[:7]}-{datetime.now():%Y%m%d-%H%M%S}"
+        BENCH.rename(target)
+        print(f"Moved previous results/bench1 (commit {(previous or 'unknown')[:7]}) to {target.name}.")
 
 
 def bundle(name: str, commit: str) -> Path:
@@ -96,6 +100,9 @@ def main():
     env.pop("AOD_MODEL", None), env.pop("AOD_TEMPERATURE", None), env.pop("AOD_HOME", None)
     status = subprocess.run([sys.executable, "scripts/run_benchmark.py", "--tag", "bench1", "--runs", "3"],
                             cwd=ROOT, env=env).returncode
+    if status:
+        print(f"\nbench1 stopped with an error (exit {status}); send the output above to the team.")
+        sys.exit(status)
     manifest = json.loads((BENCH / "manifest.json").read_text()) if (BENCH / "manifest.json").exists() else {}
     print(f"\nbench1 status: {manifest.get('benchmark_status')} "
           f"({manifest.get('completed_verifications')}/{manifest.get('expected_verifications')} verifications)")

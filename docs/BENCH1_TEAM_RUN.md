@@ -48,7 +48,8 @@ uv run python scripts/run_bench1.py --name <your-first-name>
 
 The script refuses to start and tells you what to fix if the code is not a clean `main`, the Ollama settings
 are wrong or a model is missing. An older `results/bench1` from a different commit is renamed to
-`results/bench1-archived-...` automatically, never deleted.
+`results/bench1-archived-...` automatically, never deleted. On a new commit it also clears the generated
+`data/index` cache so every package is prepared (and timed) by the frozen code.
 
 ## 4. Share
 
