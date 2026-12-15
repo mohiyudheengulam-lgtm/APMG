@@ -7,9 +7,9 @@ import pytest
 
 from agent_on_duty.audit import actions, store
 from agent_on_duty.evidence import EvidenceReason, EvidenceVerdict, assess_evidence
-from agent_on_duty.extraction.check import Check, ExtractionCheck, check_completeness
+from agent_on_duty.extraction.check import Check, ExtractionCheck, check_completeness, reconcile_ocr_page
 from agent_on_duty.extraction.extract import DocType, ExtractedDocument, ExtractedPackage, OCRStatus, PageText, ocr_report
-from agent_on_duty.schemas import Decision, Finding, Flag, GoodsReceipt, Invoice, LineItem, PurchaseOrder, Recommendation, SourceRef
+from agent_on_duty.schemas import Decision, Finding, Flag, GoodsReceipt, Invoice, LineItem, PurchaseOrder, Recommendation, SourceRef, Surcharge
 from test_post_decision_actions import confirm, rows, save
 from test_workflow_api import MANAGER, PAYMENT, http
 
@@ -157,13 +157,26 @@ def test_workstation_physical_page_citations_keep_ocr_metadata(tmp_path, monkeyp
     assert "[page 1]" in _record_concept(workstation, [], source_pages=True)
 
 
-def test_required_ocr_success_without_structured_reconciliation_is_uncertain():
+def test_required_ocr_success_without_structured_reconciliation_is_uncertain(http):
     run, pkg, check = _evidence_inputs()
     pkg.get(DocType.INVOICE).pages.append(PageText(page=2, text="OCR text", ocr_status=OCRStatus.SUCCEEDED))
     run.ocr_metrics = ocr_report(pkg.documents)
     verdict = assess_evidence(run, pkg, check, check_completeness(pkg))
     assert verdict.status == "UNCERTAIN"
     assert any(reason.code == "OCR_STRUCTURED_VALUES_UNVERIFIED" for reason in verdict.reasons)
+    assert EvidenceReason(code="OCR_RECONCILIATION_PARTIAL", document="invoice.pdf", page=2) in verdict.reasons
+    client, db = http
+    vid = save(db, flagged=True, evidence=verdict)
+    url = f"/api/verifications/{vid}"
+    response = client.post(url + "/decision", json=MANAGER | {"decision": "APPROVED", "payment": PAYMENT})
+    assert response.status_code == 409 and store.EVIDENCE_BLOCKED in response.text
+    response = client.post(url + "/decision", json=MANAGER | {
+        "decision": "REJECTED", "override_reason": "Uncorroborated OCR",
+    })
+    assert response.status_code == 200 and not response.json()["rejection_creates_report"]
+    detail = client.get(f"/api/workflows/{vid}").json()
+    assert detail["evidence_verdict"] == verdict.model_dump()
+    assert detail["status"] == "INTERNAL_REVIEW" and detail["report"] is None
 
 
 def test_workstation_assisted_falls_back_when_receipt_missing(http, packages, library, tmp_path):
@@ -249,3 +262,45 @@ def test_verification_list_exposes_unflagged_pending_evidence_status(http, statu
     assert listed["id"] == vid and listed["review_state"] == "PENDING_REVIEW"
     assert listed["run_status"] == "finished" and listed["recommendation"] == "NO_DISCREPANCY"
     assert listed["flags"] == [] and listed["evidence_status"] == status
+
+
+@pytest.mark.parametrize(("suffix", "result"), [
+    ("SKU-2 2 12.00 24.00\nFreight 3.00\nNet 27.00\nVAT 3.00\nGross 30.00", "RECONCILED"),
+    ("SKU-2 2 12.00\nFreight 3.00\nNet 27.00", "PARTIAL"),
+    ("SKU-2 2 13.00 24.00\nFreight 3.00\nNet 27.00", "CONFLICTING"),
+    ("SKU-2 2 12.00 24.00\nSKU-2 2 12.00 24.00\nFreight 3.00\nNet 27.00", "PARTIAL"),
+    ("SKU-2 2 12.00 24.00\nFreight 3.00", "PARTIAL"),
+    ("SKU-2 2 12.00 24.00\nFreight 3.00\nNet 28.00", "CONFLICTING"),
+    ("SKU-2 2 12.00 24.00\nFreight 3.00\nNet 27.00\nVAT 3.00\nGross 31.00", "CONFLICTING"),
+    ("SKU-2 2 12.00 24.00\nSKU-UNMATCHED 1 4.00 4.00\nFreight 3.00\nNet 27.00", "PARTIAL"),
+])
+def test_ocr_reconciliation_keeps_physical_page_and_uncertain_verdict(suffix, result):
+    run, pkg, check = _evidence_inputs()
+    invoice = pkg.get(DocType.INVOICE)
+    ref = SourceRef(document=invoice.filename, page=2)
+    invoice.record.lines[0] = LineItem(item_no="SKU-2", description="", quantity=2, unit_price=12,
+                                      line_total=24, source=ref)
+    invoice.record.surcharges = [Surcharge(label="Freight", amount=3, source=ref)]
+    page = PageText(page=2, text=suffix, ocr_status=OCRStatus.SUCCEEDED)
+    invoice.pages.append(page)
+    assert reconcile_ocr_page(invoice, page) == result
+    run.ocr_metrics = ocr_report(pkg.documents)
+    verdict = assess_evidence(run, pkg, check, check_completeness(pkg))
+    assert verdict.status == "UNCERTAIN"
+    assert EvidenceReason(code=f"OCR_RECONCILIATION_{result}", document=invoice.filename, page=2) in verdict.reasons
+    assert EvidenceReason(code="OCR_STRUCTURED_VALUES_UNVERIFIED", document=invoice.filename, page=2) in verdict.reasons
+
+
+@pytest.mark.parametrize("kind", [DocType.PURCHASE_ORDER, DocType.GOODS_RECEIPT])
+def test_ocr_reconciliation_checks_required_record_types(kind):
+    _, pkg, _ = _evidence_inputs()
+    document = pkg.get(kind)
+    line = document.record.lines[0]
+    line.item_no = "SKU-30"
+    text = "SKU-30 2"
+    if kind == DocType.PURCHASE_ORDER:
+        line.unit_price, line.line_total = Decimal(4), Decimal(8)
+        text += " 4.00 8.00\nNet 8.00"
+    page = PageText(page=1, text=text, ocr_status=OCRStatus.SUCCEEDED)
+    assert reconcile_ocr_page(document, page) == "RECONCILED"
+    assert reconcile_ocr_page(document, PageText(page=1, text="", ocr_status=OCRStatus.FAILED)) == "UNREADABLE"

@@ -151,7 +151,7 @@ def verify(package_dir: Path, path: str, index_root: Path, writer: Recommendatio
     completeness = check_completeness(pkg) if workstation else []
     use_assisted = assisted and check.status == "verified" and all(c.ok for c in completeness)
     verifier = Verifier(package_dir.name, retrieval_for(package_dir, path, index_root, lib), documents=build.get("documents"),
-                        assisted=pkg if use_assisted else None)
+                        assisted=pkg if use_assisted else None, source_package=pkg if workstation else None)
     verifier.run.extraction_check = check.model_dump()
     package_report = ocr_report(pkg.documents, source_id=package_dir.name, source_type="package")
     for source in package_report["documents"]:

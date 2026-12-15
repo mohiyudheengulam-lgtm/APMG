@@ -1,6 +1,6 @@
 # Agent on Duty — Business workflow and architecture reference
 
-**Version:** 2.2 | **Updated:** 2026-12-07 | **Status:** Local workflow through dispatch attestation implemented and verified on synthetic workstation cases in A35.
+**Version:** 2.3 | **Updated:** 2026-12-13 | **Status:** Retained Stream A workflow verified through A38/M6. Stream B candidate published in PR #12. B6 and overall B7 remain OPEN. See the [December 13 implementation status](#current-implementation-status--2026-12-13).
 
 ## 1. Scope and existing integration
 
@@ -213,3 +213,32 @@ The current reliability policy remains conservative when OCR text cannot be reco
 ### Contract applicability and the Approvals queue
 
 When the invoice has a surcharge, the workstation requires one applicable agreement from existing linkage and verified clause evidence. Multiple candidate agreements or missing linkage evidence keep the verification uncertain for authorization and new report generation. A citation alone does not choose the governing agreement. Reasoned rejection or override remains available for internal review. The default Approvals queue includes pending finished runs with uncertain or unreliable evidence, even when the recommendation contains no discrepancy flags.
+
+### Research citation verification
+
+Research-mode workstation reviews require uniquely supported invoice, purchase order and receipt rows on physical pages the agent retrieved. An unsupported submission leaves required evidence incomplete. A surcharge finding shows the charge on the invoice and the governing clause separately. The saved verdict continues to control local authorization and supplier report generation. A38 and M6 are verified for the retained Stream A workflow. Stream B continues separately, including structured OCR reconciliation.
+
+### Batch B2 review hold
+
+The current workstation may require internal review when Path A has retrieved a complete row but some other text from that page is missing. This is a retrieval coverage limitation. The existing authorization and supplier report safeguards continue to apply while the evidence rule is reviewed.
+
+### B1 correction and B2 evidence policy
+
+A complete row can now support a workstation research submission even when unrelated text from that page was omitted by retrieval. Required OCR pages expose a reconciliation outcome and page reference. A reconciled page records agreement with structured evidence while the existing accuracy restriction still requires internal review. Failed OCR and ambiguous contract applicability continue to block authorization and new supplier drafts where required evidence is unresolved.
+
+
+### B3 mixed-invoice safeguard
+
+The workstation classified the image-only second page as unreadable when Tesseract was unavailable. The saved verdict prevented manager approval. A reasoned rejection produced one local payment block and zero supplier reports. Native printed totals remained available from page 1. This verified the missing-engine policy with scripted assisted verification. Successful OCR-engine recognition remains pending.
+
+### Current implementation status — 2026-12-09
+
+The Stream A MVP remains verified for its retained scope: A38 and M6 VERIFIED, PR #10 merged. A27–A33, A36 and M5 remain deferred. Stream B B1–B5 implementation, testing and publication scopes are complete; B5 commit `30b409e2467cdd8fd26e10d05379b53fb0f33402` is published and PR #11 was created. Teammate review and merge, B6 live acceptance and successful OCR recognition, and B7 final integration/handover remain open. B3 live research is inconclusive: the 100-second timeout was imposed by the test harness, and fallback-model runs are smoke-test evidence only. Do not treat either as an application timeout or live acceptance.
+
+The workflow records **local payment authorization**, not actual bank payment. Email work records a local draft/export, not actual email transmission. Dispatch is a separate human-confirmed simulated workflow event; scripted and synthetic results are not live vendor or payment actions. See the progress checkpoint and handover for current workspace, migration, test evidence, deadlines and next task.
+
+### Current implementation status — 2026-12-13
+
+The retained Stream A workflow remains VERIFIED through A38/M6 and merged PR #10. The integrated Stream B candidate is published in PR #12. The portable OCR script correction is VERIFIED within its correction and validation scope. German demo-workstation OCR and live research acceptance remain OPEN under B6. PR review, approved merge, benchmark baseline agreement and handover closeout remain OPEN under overall B7. [Current handover checkpoint](agent_on_duty_handover.md#2026-12-13--individual-handover-checkpoint)
+
+Successful OCR can supply readable text and physical-page evidence. Reliable structured evidence still requires corroboration. Mohi reported successful English OCR with partial reconciliation and unverified structured values, so the saved verdict stayed UNCERTAIN and approval was blocked. The manager could record a reasoned rejection and local payment block without generating a supplier report. The human decision, local ledger, exact-version report approval, local export and separate dispatch confirmation continue to follow the policies above. [Teammate evaluation](agent_on_duty_evaluation.md#2026-12-12--b6-teammate-ocr-evidence)
