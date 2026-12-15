@@ -74,6 +74,22 @@ def test_unretrieved_values_are_rejected(packages, library, tmp_path):
     assert run.invalid_tool_calls >= 2 and run.recommendation is None
 
 
+def test_document_named_with_its_source_label_is_accepted(packages, library, tmp_path):
+    pdir, gt = _combined(packages)
+    labelled = []
+    for doc_type, form in (("invoice", "source: {}"), ("purchase_order", "[source: {} page 1]"),
+                           ("goods_receipt", "SOURCE: {}")):
+        name, args = _submit(gt, doc_type)
+        labelled.append((name, args | {"document": form.format(args["document"])}))
+    model = ScriptedModel([
+        [("read", {"path": ["invoice.md", "purchase_order.md", "goods_receipt.md"]})],
+        labelled + [("run_checks", {})],
+    ] + [[("finish", {})]] * 8)
+    run = Verifier(pdir.name, _bundle(pdir, tmp_path, library)).verify(client=model)
+    assert {v["document"] for v in run.submitted.values()} == {
+        gt["documents"][t] for t in ("invoice", "purchase_order", "goods_receipt")}
+
+
 def test_assisted_mode_only_needs_the_msa(packages, library, tmp_path):
     pdir, gt = _combined(packages)
     tools = _bundle(pdir, tmp_path, library)

@@ -57,6 +57,7 @@ RUN_OPTIONS = {"temperature": _temperature, "seed": 42, "num_ctx": 16384, "num_p
 TOKEN_COMPACT_RATIO = 0.75
 THINK = False
 MAX_STEPS = 10
+SOURCE_LABEL_RE = re.compile(r"^\[?\s*source:\s*(.+?)(?:\s+page\s+\d+)?\s*\]?$", re.I)
 
 _SYSTEM_PROMPT_BASE = """You are an accounts-payable verification agent. Check one procurement package.
 A package normally contains: an invoice, a purchase order (PO), a delivery note, a goods receipt (the buyer's
@@ -480,8 +481,10 @@ class Verifier:
 
     def _canonical(self, name: str) -> str:
         """Source filename for what the model wrote: OKF concept names map to their PDF, and a document number
-        without extension ('MSA-LFT-PKV-2026-01') maps to the package file of that name."""
-        name = self.retrieval.resolve_document(name.strip())
+        without extension ('MSA-LFT-PKV-2026-01') maps to the package file of that name. A name copied with its
+        retrieval label ('source: invoice.pdf', '[source: invoice.pdf page 1]') keeps only the filename."""
+        name = SOURCE_LABEL_RE.sub(r"\1", name.strip())
+        name = self.retrieval.resolve_document(name)
         known = self._known_filenames() | {d for d, _ in self.seen}
         if name in known:
             return name
