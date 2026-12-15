@@ -51,9 +51,8 @@ uv sync
 # Start backend + frontend
 bash scripts/dev.sh
 
-# Run benchmark (needs Ollama running with qwen3:1.7b and nomic-embed-text)
-export OLLAMA_NUM_PARALLEL=1 OLLAMA_FLASH_ATTENTION=1 OLLAMA_KV_CACHE_TYPE=q8_0
-uv run python scripts/run_benchmark.py --tag bench1 --runs 3
+# Run benchmark — follow docs/BENCH1_TEAM_RUN.md (Ollama settings must be set on the Ollama app, not the shell)
+uv run python scripts/run_bench1.py --name <your-first-name>
 
 # Run tests
 uv run pytest
