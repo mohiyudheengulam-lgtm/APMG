@@ -17,7 +17,10 @@ class ScriptedModel:
 
     def chat(self, messages, **_):
         self.seen_messages.append([dict(m) for m in messages])
-        calls = [Message.ToolCall(function=Message.ToolCall.Function(name=n, arguments=a)) for n, a in self.turns.pop(0)]
+        turn = self.turns.pop(0)
+        if isinstance(turn, str):  # the model wrote text instead of calling a tool
+            return ChatResponse(message=Message(role="assistant", content=turn), prompt_eval_count=1, eval_count=1)
+        calls = [Message.ToolCall(function=Message.ToolCall.Function(name=n, arguments=a)) for n, a in turn]
         return ChatResponse(message=Message(role="assistant", content="", tool_calls=calls), prompt_eval_count=1, eval_count=1)
 
 
@@ -107,6 +110,42 @@ def test_assisted_mode_only_needs_the_msa(packages, library, tmp_path):
     assert "were already extracted" in model.seen_messages[0][1]["content"]
 
 
+def test_tool_call_written_as_text_is_executed(packages, library, tmp_path):
+    pdir, gt = _combined(packages)
+    tools = _bundle(pdir, tmp_path, library)
+    clause = gt["msa_clauses"]["surcharges"]
+    sc = gt["fields"]["invoice"]["surcharges"][0]
+    model = ScriptedModel([
+        [("read", {"path": f"msa/{_surcharge_file(tools)}"})],
+        [("check_surcharge", {"label": sc["label"], "amount": sc["amount"], "allowed": False,
+                              "clause_document": clause["document"], "clause_page": clause["page"], "reason": "x"})],
+        '{"name": "finish", "arguments": {}}',
+    ])
+    run = Verifier(pdir.name, tools, assisted=extract_package(pdir)).verify(client=model)
+    assert run.status == RunStatus.FINISHED
+    assert run.recommendation.label == gt["expected_recommendation"]
+
+
+def test_missing_documents_come_from_the_package_listing(packages, library, tmp_path):
+    pdir, gt = _combined(packages)
+    documents = pipeline.prepare(pdir, "B", tmp_path / "index", lib=library)["documents"]
+    verifier = Verifier(pdir.name, _bundle(pdir, tmp_path, library),
+                        documents=[d for d in documents if d["type"] != "goods_receipt"])
+    assert verifier.missing == {"goods_receipt"}
+    assert "Not in this package" in verifier._task()
+    assert verifier.dispatch("report_missing", {"doc_type": "invoice"}).startswith("Error")
+    assert "no goods receipt" in verifier.dispatch(*_submit(gt, "goods_receipt"))
+
+
+def test_document_of_another_type_is_rejected(packages, library, tmp_path):
+    pdir, gt = _combined(packages)
+    documents = pipeline.prepare(pdir, "B", tmp_path / "index", lib=library)["documents"]
+    verifier = Verifier(pdir.name, _bundle(pdir, tmp_path, library), documents=documents)
+    name, args = _submit(gt, "goods_receipt")
+    result = verifier.dispatch(name, args | {"document": gt["documents"]["delivery_note"]})
+    assert "is a delivery note, not a goods receipt" in result
+
+
 def test_ocr_failure_is_visible_on_verification_record(packages, library, tmp_path, monkeypatch):
     pdir = packages[0]
     index_root = tmp_path / "index"
@@ -176,3 +215,10 @@ def test_read_args_combined_five_file_limit():
     assert args.all_paths() == [
         "a.md", "b.md", "c.md", "d.md", "e.md"
     ]
+
+
+def test_wrong_msa_path_lists_the_section_files(packages, library, tmp_path):
+    pdir, _ = _combined(packages)
+    tools = _bundle(pdir, tmp_path, library)
+    result = Verifier(pdir.name, tools).dispatch("read", {"paths": ["msa/MSA-LFT-PKV-2026-01.pdf"]})
+    assert result.startswith("Error") and f"msa/{_surcharge_file(tools)}" in result

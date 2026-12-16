@@ -4,7 +4,11 @@ Everyone can run the full benchmark on their own laptop. One run is chosen as th
 result; the others are **replication runs** that show the Path A vs Path B result holds across hardware.
 Results only count when everyone uses the same frozen commit on `main`.
 
-Takes about 6–8 hours (144 verifications plus a warm-up). Plug in, disable sleep, and close other heavy apps
+After bench1 it runs the **product check**: Path B in assisted mode, the setup the app uses (code reads the
+invoice, PO and goods receipt; the model checks the contract). It takes a few minutes and is not part of the
+benchmark comparison.
+
+Takes about 6–8 hours in total (144 verifications plus a warm-up, then the product check). Plug in, disable sleep, and close other heavy apps
 (no other Ollama workloads). It is safe to stop and restart: re-running resumes where it stopped.
 
 ## 1. Get the frozen code and models
@@ -47,13 +51,15 @@ uv run python scripts/run_bench1.py --name <your-first-name>
 ```
 
 The script refuses to start and tells you what to fix if the code is not a clean `main`, the Ollama settings
-are wrong or a model is missing. An older `results/bench1` from a different commit is renamed to
-`results/bench1-archived-...` automatically, never deleted. On a new commit it also clears the generated
+are wrong or a model is missing. Older `results/bench1` and `results/product-check` folders from a different
+commit are renamed to `...-archived-...` automatically, never deleted. On a new commit it also clears the generated
 `data/index` cache so every package is prepared (and timed) by the frozen code.
 
 ## 4. Share
 
-At the end it prints the path of `results/bench1-<name>-<machine>-<commit>.zip`. Send that ZIP to the team.
+At the end it prints the product-check score (for example `72/72 correct recommendations`) and the path of
+`results/bench1-<name>-<machine>-<commit>.zip`, which holds both `bench1/` and `product-check/`. Send that ZIP
+to the team.
 Also say which machine it ran on (CPU, RAM) if it is not obvious. Do not commit `results/` to Git.
 
 If the status is `incomplete`, send the ZIP anyway together with the printed reason.

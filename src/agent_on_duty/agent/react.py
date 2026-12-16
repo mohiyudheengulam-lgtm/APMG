@@ -57,6 +57,7 @@ RUN_OPTIONS = {"temperature": _temperature, "seed": 42, "num_ctx": 16384, "num_p
 TOKEN_COMPACT_RATIO = 0.75
 THINK = False
 MAX_STEPS = 10
+REQUIRED_DOCUMENTS = ("invoice", "purchase_order", "goods_receipt")
 SOURCE_LABEL_RE = re.compile(r"^\[?\s*source:\s*(.+?)(?:\s+page\s+\d+)?\s*\]?$", re.I)
 
 _SYSTEM_PROMPT_BASE = """You are an accounts-payable verification agent. Check one procurement package.
@@ -155,6 +156,21 @@ def _printed_row(text: str, item_no: str) -> str:
             row = line if len(line) >= 30 or line.lstrip().startswith("|") else " ".join(lines[i:i + 9])
             return " ".join(row.split())[:160]
     return ""
+
+
+def _text_tool_calls(content: str, names: set[str]) -> list[tuple[str, dict]]:
+    """Small models sometimes write a tool call as JSON text ('{"name": "finish", "arguments": {}}') instead of
+    calling the tool. Read such text as the call it names, so a finished check is not lost to the step limit."""
+    text = content.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return []
+    calls = []
+    for item in data if isinstance(data, list) else [data]:
+        if isinstance(item, dict) and item.get("name") in names and isinstance(item.get("arguments") or {}, dict):
+            calls.append((item["name"], dict(item.get("arguments") or {})))
+    return calls
 
 
 class LineArg(BaseModel):
@@ -325,8 +341,8 @@ class PathBTools:
         for path in ReadArgs(**args).all_paths():
             try:
                 text, meta = self.bundle.read_with_meta(path)
-            except FileNotFoundError:
-                texts.append(f"=== {path} ===\nError: no such file")
+            except FileNotFoundError as exc:
+                texts.append(f"=== {path} ===\nError: no such file. {exc}")
                 continue
             except ValueError as exc:
                 texts.append(f"=== {path} ===\nError: {exc}")
@@ -351,8 +367,8 @@ class PathBTools:
             for doc in {path, meta.get("source_document", path)}:
                 self.last_texts[doc] = self.last_texts.get(doc, "") + "\n" + text
             texts.append(f"=== {path} ===\n{text}")
-        if not seen and all(t.endswith("Error: no such file") for t in texts):
-            raise FileNotFoundError(", ".join(ReadArgs(**args).all_paths()))
+        if not seen and texts and all("\nError: no such file" in t for t in texts):
+            raise FileNotFoundError("; ".join(t.split("Error: no such file. ", 1)[1] for t in texts))
         return "\n\n".join(texts), seen
 
 
@@ -430,6 +446,10 @@ class Verifier:
         self._error_streak: dict[str, int] = {}  # tool_name -> consecutive validation error count
         if assisted is not None:
             self._preload(assisted)
+        elif self.documents and all(d.get("type") for d in self.documents):
+            # a required type with no file in the package is missing: a fact, not a model judgement
+            present = {d["type"] for d in self.documents}
+            self.missing = {t for t in REQUIRED_DOCUMENTS if t not in present}
 
     def _preload(self, pkg):
         from agent_on_duty.extraction.extract import DocType  # local import: extraction is optional here
@@ -494,11 +514,17 @@ class Verifier:
         if self.run.mode == "assisted":  # extraction already submitted and checked them; keep those values
             raise ValueError("The invoice, purchase order and goods receipt are already submitted from extraction. "
                              "Do not submit them again; continue with the surcharge check or call finish.")
+        if a.doc_type in self.missing:
+            raise ValueError(f"This package has no {a.doc_type.replace('_', ' ')}; it is already recorded as missing. "
+                             "Submit the other documents, then run_checks.")
         doc = a.document or self._infer_document(a.doc_type)
         doc = self._canonical(doc)
         known = self._known_filenames()
         if known and doc not in known:
             raise ValueError(f"{doc} is not in this package. Documents: {', '.join(sorted(known))}")
+        detected = next((d.get("type") for d in self.documents if d.get("file") == doc), None)
+        if detected and detected != a.doc_type:
+            raise ValueError(f"{doc} is a {detected.replace('_', ' ')}, not a {a.doc_type.replace('_', ' ')}.")
         self._require_seen(doc)  # a filename quoted inside another document (e.g. the PO number on the invoice) is not enough
         if self._turn_seen is not None and doc not in self._turn_seen:
             raise ValueError(f"{doc} was retrieved in this same response, so you have not seen its text yet. "
@@ -633,7 +659,8 @@ class Verifier:
             have = {ln.item_no for ln in doc.lines} if doc else set()
             missing = [ln.item_no for ln in inv.lines if ln.item_no not in have and ln.item_no in text]
             if missing:
-                left_out.append(f"{key}: {', '.join(missing)}")
+                rows = [r for r in (_printed_row(text, item) for item in missing) if r]
+                left_out.append(f"{key}: {', '.join(missing)}" + (f" (printed rows: {' / '.join(rows)})" if rows else ""))
         if left_out:
             raise ValueError("Submitted documents are incomplete; these invoice items are printed in them but were "
                              f"not submitted — {'; '.join(left_out)}. Resubmit with every line item, then run_checks.")
@@ -642,6 +669,9 @@ class Verifier:
         if self.run.mode == "assisted":
             raise ValueError("Missing documents were already recorded from extraction. "
                              "Continue with the surcharge check or call finish.")
+        if a.doc_type in self.docs or any(d.get("type") == a.doc_type for d in self.documents):
+            raise ValueError(f"The {a.doc_type.replace('_', ' ')} is in this package, so it is not missing. "
+                             "Submit it with every line item.")
         self.missing.add(a.doc_type)
         return f"{a.doc_type} recorded as missing."
 
@@ -765,7 +795,7 @@ class Verifier:
             self.run.invalid_tool_calls += 1
             streak = self._error_streak.get(name, 0) + 1
             self._error_streak[name] = streak
-            msg = str(e)[:400]
+            msg = str(e)[:1500]
             if streak >= 3:
                 # Escalate: give the model the full tool schema so it can self-correct
                 schema = next((t["function"]["parameters"] for t in (self.retrieval.tools + COMMON_TOOLS)
@@ -785,6 +815,9 @@ class Verifier:
             lines.append("Documents in this package:")
             lines += [f"- {d['file']} ({d['type'].replace('_', ' ')}{', from the contract library' if d.get('library') else ''})"
                       for d in self.documents]
+        if self.run.mode != "assisted" and self.missing:
+            lines.append("Not in this package (already recorded as missing; do not submit or report it): "
+                         + ", ".join(t.replace("_", " ") for t in sorted(self.missing)) + ".")
         if self.run.mode == "assisted":
             lines += ["", "The invoice, purchase order and goods receipt were already extracted, submitted and checked:",
                       self.precheck,
@@ -852,22 +885,23 @@ class Verifier:
                     )
                 resp = client.chat(model=MODEL, messages=messages, tools=tools, options=RUN_OPTIONS, think=THINK)
                 msg = resp.message
-                calls = msg.tool_calls or []
+                calls = [(c.function.name, dict(c.function.arguments or {})) for c in msg.tool_calls or []]
+                if not calls:
+                    calls = _text_tool_calls(msg.content or "", {t["function"]["name"] for t in tools})
                 messages.append(msg.model_dump(exclude_none=True))
                 record = Step(step=step, tool_calls=[], prompt_tokens=resp.prompt_eval_count or 0,
                               output_tokens=resp.eval_count or 0, seconds=0.0, content=(msg.content or "")[:500])
                 if not calls:
                     messages.append({"role": "user", "content": "Continue the procedure using tool calls. Call finish when done."})
-                for c in calls:
-                    args = dict(c.function.arguments or {})
-                    result = self.dispatch(c.function.name, args)
-                    tool_call = {"name": c.function.name, "arguments": args, "result": result[:4000]}
-                    if c.function.name in retrieval_tools:
+                for name, args in calls:
+                    result = self.dispatch(name, args)
+                    tool_call = {"name": name, "arguments": args, "result": result[:4000]}
+                    if name in retrieval_tools:
                         tool_call["result_sha256"] = hashlib.sha256(result.encode()).hexdigest()
                     record.tool_calls.append(tool_call)
-                    messages.append({"role": "tool", "tool_name": c.function.name, "content": result})
-                    if c.function.name in retrieval_tools and not result.startswith("Error"):
-                        retrieved.append({"index": len(messages) - 1, "step": step, "tool": c.function.name,
+                    messages.append({"role": "tool", "tool_name": name, "content": result})
+                    if name in retrieval_tools and not result.startswith("Error"):
+                        retrieved.append({"index": len(messages) - 1, "step": step, "tool": name,
                                           "args": json.dumps(args)[:120], "seen": set(self._last_seen), "compacted": False})
                 self._compact(messages, retrieved, step, prompt_tokens=resp.prompt_eval_count or 0)
                 record.seconds = round(time.perf_counter() - t0, 3)
