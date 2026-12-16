@@ -268,7 +268,7 @@ def page_verify():
                                          source_pages=True)
                 st.write(f"Index ready ({build['build_seconds']:.1f}s). Agent running (≤10 steps) …")
                 store.initialize_database(APP_DIR / "aod.sqlite", store.WORKSTATION)
-                _, vid = pipeline.verify(pkgs[pkg], path, INDEX, WRITER, extra={"source": "app"})
+                _, vid = pipeline.verify(pkgs[pkg], path, INDEX, WRITER, extra={"source": "app"}, assisted=True)
                 status.update(label=f"Saved as PENDING_REVIEW · {vid}", state="complete")
             st.session_state["selected_vid"] = vid
 

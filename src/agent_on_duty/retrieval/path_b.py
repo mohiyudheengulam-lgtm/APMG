@@ -342,6 +342,9 @@ class PathBBundle:
             target = target / "index.md"
         if not target.exists() or target.suffix != ".md":
             available = "index.md, invoice.md, purchase_order.md, delivery_note.md, goods_receipt.md, guideline.md, msa/index.md"
+            mount = self.mounts.get(path.split("/", 1)[0]) if "/" in path else None
+            if mount is not None:  # a wrong contract path: name the section files that do exist
+                available = ", ".join(f"{path.split('/', 1)[0]}/{f.name}" for f in sorted(mount.glob("*.md")))
             raise FileNotFoundError(f"{path} — use concept filenames or start with index.md. Available: {available}")
         return self._read_file(target)
 

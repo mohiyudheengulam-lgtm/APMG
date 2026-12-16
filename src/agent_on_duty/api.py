@@ -624,13 +624,13 @@ LOCK = threading.Lock()
 class JobIn(BaseModel):
     package: str
     path: str
-    assisted: bool = False
+    assisted: bool = True
 
 
 class BatchIn(BaseModel):
     packages: list[str]
     paths: list[str] = ["A", "B"]
-    assisted: bool = False
+    assisted: bool = True
 
 
 def _worker():
