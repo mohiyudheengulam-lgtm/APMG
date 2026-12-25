@@ -25,6 +25,7 @@ EDGES = {
     "REPORT_REVISION_REQUESTED": [(AWAITING_APPROVAL, DRAFT_PENDING), (AWAITING_DISPATCH, DRAFT_PENDING)],
     "REPORT_REVISION_PUBLISHED": [(DRAFT_PENDING, AWAITING_APPROVAL)],
     "SUPPLIER_DISPATCH_CONFIRMED": [(AWAITING_DISPATCH, CORRECTED_INVOICE)],
+    "SUPPLIER_SMTP_ACCEPTED": [(AWAITING_DISPATCH, CORRECTED_INVOICE)],
 }
 STATUSES = sorted({status for edges in EDGES.values() for edge in edges for status in edge})
 EVENT_COLUMNS = ("previous_status", "new_status", "reason", "operation_ref")
@@ -91,7 +92,7 @@ _GUARDS = (
     f"""CREATE TRIGGER workflow_event_requires_transition
     BEFORE INSERT ON workflow_events
     WHEN (NEW.event_type IN ('DECISION_RECORDED', 'REPORT_APPROVED', 'REPORT_REVISION_REQUESTED',
-                             'REPORT_REVISION_PUBLISHED', 'SUPPLIER_DISPATCH_CONFIRMED')
+                             'REPORT_REVISION_PUBLISHED', 'SUPPLIER_DISPATCH_CONFIRMED', 'SUPPLIER_SMTP_ACCEPTED')
           OR NEW.previous_status IS NOT NULL OR NEW.new_status IS NOT NULL)
      AND (
          NEW.previous_status IS NULL OR NEW.new_status IS NULL OR NOT ({_EDGE_SQL})
@@ -192,6 +193,13 @@ BEFORE INSERT ON workflow_events WHEN NEW.new_status IS NOT NULL AND NOT (
           AND c.event_type = NEW.event_type AND c.output_ref = NEW.output_ref
           AND c.reviewer = NEW.actor AND c.role = NEW.role AND c.created_at = NEW.created_at
           AND NEW.operation_ref = 'supplier_communications:' || c.report_id || ':' || c.version || ':' || c.event_type
+    ))
+    OR (NEW.event_type = 'SUPPLIER_SMTP_ACCEPTED' AND EXISTS (
+        SELECT 1 FROM smtp_transmissions t JOIN current_report_versions r
+          ON r.report_id=t.report_id AND r.version=t.version AND r.sha256=t.report_sha256
+        WHERE t.verification_id=NEW.verification_id AND t.status='ACCEPTED'
+          AND t.reviewer=NEW.actor AND r.action_id=NEW.action_id AND r.output_ref=NEW.output_ref
+          AND NEW.operation_ref='smtp_transmissions:' || t.verification_id || ':' || t.message_id
     ))
 )
 BEGIN SELECT RAISE(ABORT, 'workflow transition requires its durable operation'); END"""

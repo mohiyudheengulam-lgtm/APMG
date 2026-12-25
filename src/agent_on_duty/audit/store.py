@@ -472,6 +472,21 @@ BEFORE INSERT ON supplier_communications
 WHEN EXISTS (SELECT 1 FROM supplier_communications c WHERE c.report_id = NEW.report_id
              AND c.version = NEW.version AND c.event_type = NEW.event_type)
 BEGIN SELECT RAISE(ABORT, 'supplier communication is already recorded'); END;
+CREATE TABLE IF NOT EXISTS smtp_transmissions (
+    verification_id TEXT PRIMARY KEY REFERENCES verifications(id),
+    report_id TEXT NOT NULL, version INTEGER NOT NULL, report_sha256 TEXT NOT NULL,
+    recipient TEXT NOT NULL, message_id TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL CHECK(status IN ('RESERVED','ACCEPTED','FAILED','UNCERTAIN')),
+    reviewer TEXT NOT NULL, detail TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS smtp_transmission_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, verification_id TEXT NOT NULL REFERENCES verifications(id),
+    event TEXT NOT NULL, created_at TEXT NOT NULL, reviewer TEXT NOT NULL, detail TEXT
+);
+CREATE TRIGGER IF NOT EXISTS smtp_transmission_events_no_update BEFORE UPDATE ON smtp_transmission_events
+BEGIN SELECT RAISE(ABORT, 'SMTP transmission events are append-only'); END;
+CREATE TRIGGER IF NOT EXISTS smtp_transmission_events_no_delete BEFORE DELETE ON smtp_transmission_events
+BEGIN SELECT RAISE(ABORT, 'SMTP transmission events are append-only'); END;
 """ + workflow.COMMUNICATION_EVENT + """
 COMMIT;
 """

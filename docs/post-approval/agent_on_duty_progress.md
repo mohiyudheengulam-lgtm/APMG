@@ -1052,3 +1052,88 @@ The readiness review rated five of eight areas READY and three PARTIAL before co
 This update consolidates the published refs and evidence provenance in the handover, documents the shared B5 tool argument normalization and its place alongside B1/B2 and the Stream A safeguards in Section 5, and records the current workflow status. Git references and the integrated architecture are ready for handover review. Sara confirmed ChatGPT project documentation synchronization after publication of `707001fdae7b15260d4abdea49e7f5736ef7c4d6`.
 
 Both B6 acceptance activities are delegated. Navya has the German demo-workstation OCR request and Mohi has the four-run Mac research matrix request. Both results are pending and **B6 remains OPEN**. **Overall B7 remains OPEN** for review and approved merge of PR #12, benchmark baseline agreement and final acceptance closeout. Hand over the individual evidence by December 15 with pending team items explicit, then incorporate returned evidence for the December 22 demonstration. [Current handover checkpoint](agent_on_duty_handover.md#2026-12-13--individual-handover-checkpoint)
+
+## Post-Benchmark Email Transmission
+
+This feature follows the retained A01-A38 and M1-M6 evidence. By supervisor instruction, OCR, extraction and benchmarking are closed for this assignment. No OCR/extraction/RAG/OKF/model or benchmark source, input, or historical result changed. Earlier unverified OCR acceptance remains unverified.
+
+A manager explicitly clicks **Send Email**. The backend accepts its manager token only in the Authorization header; the UI holds it in component memory for that action and clears it after use. It is not placed in a URL, browser storage, logs, or tracked configuration. The user-entered Gmail app password is read through masked PowerShell input into the API process environment only. SMTP is disabled by default, uses smtp.gmail.com:587 with certificate-verified STARTTLS and a timeout, and requires the exact current approved report/PDF hash, recorded payment block, rejection and confirmed recipient. Benchmark sources are refused by the workflow API; research and benchmark workers have no SMTP send call.
+
+Each transmission has a durable reservation, stable Message-ID for that attempt, PDF SHA-256 and append-only status events. A fresh attempt is possible after definitive SMTP non-acceptance, including an explicit manager reconciliation backed by relay evidence. RESERVED or UNCERTAIN outcomes cannot be resent until a manager records ACCEPTED or NOT_ACCEPTED with a specific evidence reference. ACCEPTED advances the workflow only after acceptance evidence is stored. SMTP acceptance means relay acceptance and does not prove recipient delivery. Existing exported drafts prevent SMTP transmission. Pending/uncertain/accepted transmission records block report revisions and recipient changes.
+
+Targeted test command: `python -m pytest tests/test_report_communication.py -q` (synthetic fake transport; never contacts Gmail). Latest targeted SMTP recovery/authorization/duplicate tests: 23 passed. Full Python regression: 366 passed, 1 skipped. Frontend `npm run build` and `npx tsc --noEmit` passed after `npm ci` installed 397 locked packages. Frontend validation uses `npm ci`, `npm run build`, and `npx tsc --noEmit`. No real email or Mailpit loopback email was sent in this assignment.
+
+### Isolated Gmail demonstration setup (PowerShell)
+
+Use a new temporary `AOD_HOME`; the repository package, results and model configuration remain outside the demo data directory. The generator creates synthetic packages and their contract library only under this isolated home. It does not run a benchmark evaluation. The existing local model service and installed Python virtual environment are reused.
+
+```powershell
+Set-Location C:\Users\saray\source\APMG-email
+$env:AOD_HOME = Join-Path $env:TEMP ("aod-email-demo-" + [guid]::NewGuid().ToString("N"))
+$env:PYTHONPATH = Join-Path (Get-Location) "src"
+$python = "C:\Users\saray\source\APMG-final\.venv\Scripts\python.exe"
+& $python scripts\dataset_generator.py --out (Join-Path $env:AOD_HOME "data\packages") --seed 83017
+$case = Get-ChildItem (Join-Path $env:AOD_HOME "data\packages") -Directory | Where-Object {
+  (Get-Content (Join-Path $_.FullName "ground_truth.json") -Raw | ConvertFrom-Json).expected_recommendation -ne "NO_DISCREPANCY"
+} | Select-Object -First 1
+$case.Name
+function Set-MaskedProcessSecret([string]$Name, [switch]$RemoveSpaces) {
+  $secure = Read-Host $Name -AsSecureString
+  $ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+  try {
+    $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr)
+    if ($RemoveSpaces) { $plain = $plain.Replace(" ", "") }
+    [Environment]::SetEnvironmentVariable($Name, $plain, "Process")
+  } finally {
+    [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr)
+    $plain = $null
+    $secure.Dispose()
+  }
+}
+$env:AOD_SMTP_ENABLED = "true"
+$env:AOD_SMTP_HOST = "smtp.gmail.com"
+$env:AOD_SMTP_PORT = "587"
+$env:AOD_SMTP_FROM = "agentonduty.apmg@gmail.com"
+$env:AOD_SMTP_USER = "agentonduty.apmg@gmail.com"
+$env:AOD_SMTP_TIMEOUT = "20"
+Set-MaskedProcessSecret "AOD_SMTP_PASSWORD" -RemoveSpaces
+Set-MaskedProcessSecret "AOD_MANAGER_TOKEN"
+& $python -m uvicorn agent_on_duty.api:app --host 127.0.0.1 --port 8000
+```
+
+In another PowerShell window, launch the frontend on loopback:
+
+```powershell
+Set-Location C:\Users\saray\source\APMG-email\web
+npm run dev -- --hostname 127.0.0.1
+```
+
+### Controlled demonstration steps
+
+1. Open `http://127.0.0.1:3000/verify`, choose the printed generated package whose ground truth is discrepant, and run a verification using the existing local model.
+2. In the saved verification, record the manager rejection so the payment block and discrepancy report are created. Open Report Review and approve the exact current report.
+3. Confirm a controlled recipient mailbox you can inspect. Do not click **Export local email draft**; SMTP sending is intentionally blocked for previously exported drafts.
+4. In Supplier communication, enter the manager name and masked manager token, then click **Send Email** once. Check the Message-ID/status in the app and relay logs. Treat ACCEPTED as Gmail relay acceptance only, not delivered/received.
+5. Keep the reservation if the result is uncertain. Use the UI reconciliation only after checking Gmail relay evidence; choose ACCEPTED or NOT_ACCEPTED and enter a specific log/reference. Retry is enabled only after a definitive non-acceptance result.
+
+### Evidence and limitations
+
+`npm ci` installed 397 locked packages. `npm run build` and `npx tsc --noEmit` passed. Python tests use isolated databases and fake SMTP. Definitive failures can be retried only after the send path rechecks current approval, PDF hash, payment block and recipient. Uncertain/reserved cases require explicit evidence-based reconciliation; there is no automated retry. Gmail is not exercised by tests. Delete the temporary demo home after review if it is no longer needed. Keep all credentials out of project files and chat.
+
+## Runtime presentation mismatch follow-up
+
+Sara reported that live test report `DR-5b0096595476cee64252fc02f9d7efca` and its email showed the prior presentation. The checked-out worktree contains the new `reports.render_pdf` header and approval-neutral wording, the shared `communication._email_bytes` procurement template, and `smtp_dispatch.send` calls that shared function. Under the existing environment with `PYTHONPATH=C:\Users\saray\source\APMG-email\src`, Python resolves `api.py`, `communication.py`, `reports.py`, and `smtp_dispatch.py` from that worktree. The reported interpreter spelling `C:\Users\saray\source\APMG-final.venv\Scripts\python.exe` does not exist here; the existing interpreter is `C:\Users\saray\source\APMG-final\.venv\Scripts\python.exe`. No process was listening on port 8000 at that follow-up inspection. Sara subsequently confirmed the concrete cause and resolution: stale backend PID 18124 was terminated, the port was released, and all four imports were verified from APMG-email. The prior inference that a stale backend likely served the old presentation is now confirmed by the operator.
+
+Using the existing interpreter and exact worktree PYTHONPATH, a fresh synthetic report and email were generated locally through a fake SMTP transport. Inspection confirmed the new PDF header and approval-neutral wording, no old draft stamp, the new procurement email body and saved finding, readable attachment name, and attachment SHA-256 equal to the exact approved PDF. The fake transport made no network connection. No code change was required for this discrepancy. Restart the backend from the corrected worktree and verify module paths before using the UI; do not reuse an old port-8000 service.
+
+
+
+## Final SMTP acceptance - 2026-12-25
+
+The controlled Gmail test was successful: delivery to the controlled test recipient, including the professional email and updated PDF, is **user-confirmed**. Separately, read-only inspection of the isolated AOD_HOME database confirmed a recorded SMTP `ACCEPTED` event, Message-ID `<aod-0286db4c7e554716acda3c295cd004ae@local.agent-on-duty>`, and a durable `SUPPLIER_SMTP_ACCEPTED` transition from `REPORT_APPROVED_AWAITING_DISPATCH` to `AWAITING_CORRECTED_INVOICE`. The transmission report hash matched the exact approved report hash; recipient confirmation was recorded for that same hash. The recipient address is intentionally omitted. Database evidence proves relay acceptance, while recipient delivery remains user-confirmed evidence rather than a conclusion from SMTP status alone.
+
+The inspected synthetic case was PKG-002, verification `df86f5f8f85a`, Path B/OKF assisted. Per user-provided run evidence it used Qwen3:1.7B, finished in 19 seconds with 744 input tokens, 40 output tokens, 1/10 steps and zero invalid tool calls. The saved recommendation was a quantity discrepancy for BF-SK-M8x30 (expected 18, invoiced 20, impact 36.80; no currency is asserted here). The manager rejection and reason were recorded; `BLOCK_PAYMENT` and `DRAFT_DISCREPANCY_REPORT` each completed in one attempt. Report `DR-03de6b6aab6cb972ac07c295788aee8d` version 1 was approved at 16:07 Europe/Berlin (15:07 UTC in SQLite); the final workflow status is `AWAITING_CORRECTED_INVOICE`. All SQLite inspection was read-only. The verification JSON audit sidecar was not readable under the current filesystem permissions; therefore the detailed run metrics above remain user-provided and were not independently rechecked from that file. No email was resent. Existing duplicate-dispatch evidence includes `test_smtp_send_reserves_and_records_success`, `test_smtp_definitive_failure_allows_fresh_checked_retry`, and `test_smtp_uncertain_requires_evidence_reconciliation_before_retry`; full regression evidence is 367 passed, 1 skipped.
+
+The runtime incident is resolved. Sara confirmed that stale backend PID 18124 was terminated and port 8000 released, then verified all four imports against the APMG-email worktree. Follow-up inspection found no listener on port 8000. The earlier stale-backend explanation is therefore confirmed; no presentation implementation change was needed for that incident. The report ID and exact import-path/runtime synthetic proof are recorded in the progress log.
+
+Remaining limitations: the UI role selector is simulated and does not provide named-account authentication; SMTP actions additionally require the separate manager token. Supplier, invoice, purchase-order and currency fields remain unverified when absent from manager-published report evidence. Rejection comments are optional. A specific corrective action is not currently included in this PDF because none was entered in the report. SMTP `ACCEPTED` means relay acceptance and not confirmed recipient delivery. External transmission requires explicit manager authorization and a click on **Send Email**. No live mail was sent during this acceptance inspection.

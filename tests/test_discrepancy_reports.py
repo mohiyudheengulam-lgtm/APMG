@@ -118,7 +118,7 @@ def test_a15_automatic_pdf_fidelity_and_determinism(db):
         assert not pdf.metadata["creationDate"] and not pdf.metadata["modDate"]
         pages = [page.get_text() for page in pdf]
         for i, text in enumerate(pages, 1):
-            assert f"Page {i}" in text and "DRAFT - NOT APPROVED FOR DISTRIBUTION" in text
+            assert f"Page {i}" in text and "Approval is recorded separately in the manager workflow." in text
     combined = "\n".join(pages)
     assert combined.count("Source:") == sum(len(finding.evidence) for finding in rec.findings)
     assert combined.count("Missing document") == 9

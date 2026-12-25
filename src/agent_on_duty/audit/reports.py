@@ -155,34 +155,57 @@ def _wrap(text: str, font: pymupdf.Font, size: int, width: float):
 
 
 def render_pdf(report_id: str, version: int, findings: tuple[ReportFinding, ...], fields: dict | None = None) -> bytes:
-    """Wrap and paginate text using the same embedded PyMuPDF font on every host."""
+    """Render a deterministic, approval-neutral supplier report with structured sections."""
     if not findings:
         raise ReportError(INVALID_EVIDENCE)
     font = pymupdf.Font("cjk")
     margin, line_height, size = 48, 16, 11
     page_width, page_height = 595, 842
+    navy = (0.08, 0.19, 0.31)
+    blue = (0.12, 0.35, 0.53)
+    pale = (0.91, 0.95, 0.97)
+    muted = (0.33, 0.39, 0.44)
     with pymupdf.open() as pdf:
         def new_page():
             page = pdf.new_page(width=page_width, height=page_height)
             page.insert_font(fontname="DraftText", fontbuffer=font.buffer)
-            page.insert_text((margin, 50), "Discrepancy report", fontsize=20, fontname="DraftText")
-            page.insert_text((margin, 73), "DRAFT - NOT APPROVED FOR DISTRIBUTION",
-                             fontsize=12, fontname="DraftText", color=(0.55, 0.1, 0.1))
-            page.insert_text((margin, 94), f"{report_id} | Version {version}",
-                             fontsize=size, fontname="DraftText")
-            page.insert_text((margin, 810), f"Page {page.number + 1}", fontsize=9, fontname="DraftText")
+            page.draw_rect(pymupdf.Rect(0, 0, page_width, 116), color=navy, fill=navy)
+            page.insert_text((margin, 42), "SUPPLIER DISCREPANCY REPORT", fontsize=19,
+                             fontname="DraftText", color=(1, 1, 1))
+            page.insert_text((margin, 68), f"Reference  {report_id}    |    Version {version}",
+                             fontsize=10, fontname="DraftText", color=(0.91, 0.95, 0.97))
+            page.insert_text((margin, 91), "Approval is recorded separately in the manager workflow.",
+                             fontsize=9, fontname="DraftText", color=(0.91, 0.95, 0.97))
+            page.draw_line((margin, 794), (page_width - margin, 794), color=(0.79, 0.83, 0.86), width=0.6)
+            page.insert_text((margin, 813), "Agent on Duty  |  Procurement Department", fontsize=8,
+                             fontname="DraftText", color=muted)
+            page.insert_text((page_width - margin - 48, 813), f"Page {page.number + 1}",
+                             fontsize=8, fontname="DraftText", color=muted)
             return page
 
         page = new_page()
-        y = 128
+        y = 148
         for paragraph in _body(findings, fields):
             if any(not font.has_glyph(ord(char)) for char in set(paragraph)):
                 raise ReportError(UNSUPPORTED_TEXT)
+            if paragraph == "Discrepancy details":
+                y += 6
+                page.draw_rect(pymupdf.Rect(margin - 4, y - 13, page_width - margin + 4, y + 7),
+                               color=pale, fill=pale)
+                page.insert_text((margin, y + 1), paragraph.upper(), fontsize=10,
+                                 fontname="DraftText", color=blue)
+                y += line_height + 4
+                continue
             lines = _wrap(paragraph, font, size, page_width - 2 * margin) if paragraph else ("",)
             for line in lines:
                 if y > 775:
-                    page, y = new_page(), 128
-                if line and page.insert_text((margin, y), line, fontsize=size, fontname="DraftText") != 1:
+                    page, y = new_page(), 148
+                if line.startswith(tuple(f"{i}. " for i in range(1, len(findings) + 1))):
+                    page.draw_rect(pymupdf.Rect(margin - 4, y - 12, page_width - margin + 4, y + 5),
+                                   color=(0.95, 0.97, 0.98), fill=(0.95, 0.97, 0.98))
+                is_source = line.startswith("Source:") or line.startswith("Revision evidence:")
+                if line and page.insert_text((margin, y), line, fontsize=9 if is_source else size,
+                                             fontname="DraftText", color=muted if is_source else (0, 0, 0)) != 1:
                     raise ReportError(UNSUPPORTED_TEXT)
                 y += line_height
         pdf.set_metadata({"title": "Discrepancy report draft"})
@@ -365,6 +388,12 @@ def current_report(db_path: Path, verification_id: str) -> dict:
 
 
 def _require_workflow(con, verification_id, *allowed):
+    tables = {r["name"] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "smtp_transmissions" in tables and con.execute(
+        "SELECT 1 FROM smtp_transmissions WHERE verification_id=? AND status IN ('RESERVED','UNCERTAIN','ACCEPTED')",
+        (verification_id,),
+    ).fetchone():
+        raise ReportError("An SMTP transmission is pending, uncertain or accepted; report changes are blocked.")
     try:
         return workflow.require(con, verification_id, *allowed)
     except ValueError as exc:

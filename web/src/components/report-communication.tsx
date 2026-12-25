@@ -11,6 +11,7 @@ type Communication = Target & {
   recipient: (Actor & { recipient: string }) | null;
   export: (Actor & { export_sha256: string }) | null;
   dispatch: (Actor & { recipient: string; dispatch_reference: string | null }) | null;
+  transmission?: { status: string; detail: string; message_id: string } | null;
 };
 type Props = {
   base: string;
@@ -35,6 +36,9 @@ export function ReportCommunication({ base, target, role, reviewer, setReviewer,
   const [reference, setReference] = useState("");
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
+  const [managerToken, setManagerToken] = useState("");
+  const [reconcileOutcome, setReconcileOutcome] = useState<"ACCEPTED" | "NOT_ACCEPTED">("NOT_ACCEPTED");
+  const [reconcileEvidence, setReconcileEvidence] = useState("");
   const state = saved ?? data;
   const current = state && state.report_id === target.report_id && state.version === target.version &&
     state.sha256 === target.sha256;
@@ -51,8 +55,11 @@ export function ReportCommunication({ base, target, role, reviewer, setReviewer,
       const request: RequestInit = {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...target, role, reviewer: reviewer.trim(), ...fields }),
+        body: JSON.stringify(action === "reconcile"
+          ? { reviewer: reviewer.trim(), ...fields }
+          : { ...target, role, reviewer: reviewer.trim(), ...fields }),
       };
+      if (action === "send" || action === "reconcile") request.headers = { "Content-Type": "application/json", Authorization: `Bearer ${managerToken}` };
       if (action === "download") {
         const response = await apiResponse(path + "/download", request);
         const url = URL.createObjectURL(await response.blob());
@@ -62,14 +69,17 @@ export function ReportCommunication({ base, target, role, reviewer, setReviewer,
         link.click();
         window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       } else {
-        const result = await api<Communication>(path + "/" + action, request);
+        const result = action === "send" || action === "reconcile"
+          ? await api<unknown>(path + (action === "send" ? "/send" : "/reconcile"), request).then(() => api<Communication>(path))
+          : await api<Communication>(path + "/" + action, request);
         setSaved(result);
+        if (action === "send" || action === "reconcile") setManagerToken("");
         if (result.dispatch) onDispatched();
       }
     } catch (error) {
       setSaved(undefined);
       setFailure(error instanceof Error ? error.message : "The communication request was interrupted.");
-      if (action === "dispatch") {
+      if (action === "dispatch" || action === "send" || action === "reconcile") {
         try {
           const currentState = await api<Communication>(path);
           setSaved(currentState);
@@ -104,12 +114,21 @@ export function ReportCommunication({ base, target, role, reviewer, setReviewer,
         <button className={button} disabled={!verified || !recipientInput.trim() || !reviewer.trim()}
           onClick={() => submit("recipient", { recipient: recipientInput.trim(), confirmed: verified })}>Confirm recipient</button>
       </>}
-      {recipient && !exported && <>
+      {recipient && role === "manager" && <div className="space-y-2 border-t border-line pt-2">
+        <label className="block">Protected manager authorization<input className={input} type="password" autoComplete="off"
+          value={managerToken} onChange={(event) => setManagerToken(event.target.value)} /></label>
+        <button className={button} disabled={!managerToken || !reviewer.trim()}
+          onClick={() => submit("send", { recipient: recipient.recipient })}>
+          {state.transmission?.status === "FAILED" ? "Retry Email" : "Send Email"}
+        </button>
+        <p>SMTP acceptance is recorded separately; it does not confirm recipient delivery.</p>
+      </div>}
+      {recipient && !exported && !dispatched && <>
         <p>Export creates an unsent local email draft with the approved PDF.</p>
         <button className={button} disabled={!reviewer.trim()}
           onClick={() => submit("export", { recipient: recipient.recipient })}>Export local email draft</button>
       </>}
-      {recipient && exported && <>
+      {recipient && exported && !dispatched && <>
         <p>Local email draft exported by {exported.reviewer}. Send it separately using your mail application.</p>
         <button className="text-link underline disabled:opacity-50" disabled={!reviewer.trim()}
           onClick={() => submit("download", { recipient: recipient.recipient, export_sha256: exported.export_sha256 })}>
@@ -128,6 +147,26 @@ export function ReportCommunication({ base, target, role, reviewer, setReviewer,
         </div>
       </>}
     </fieldset>}
+    {current && state.transmission && <div role="status" className="space-y-2">
+      <p>Email transmission {state.transmission.status}: {state.transmission.detail}</p>
+      {(state.transmission.status === "RESERVED" || state.transmission.status === "UNCERTAIN") &&
+        role === "manager" && <fieldset disabled={busy} className="space-y-2">
+          <label className="block">Protected manager authorization<input className={input} type="password" autoComplete="off"
+            value={managerToken} onChange={(event) => setManagerToken(event.target.value)} /></label>
+          <label className="block">Evidence based relay outcome<select className={input} value={reconcileOutcome}
+            onChange={(event) => setReconcileOutcome(event.target.value as "ACCEPTED" | "NOT_ACCEPTED")}>
+            <option value="NOT_ACCEPTED">Relay evidence confirms not accepted</option>
+            <option value="ACCEPTED">Relay evidence confirms accepted</option>
+          </select></label>
+          <label className="block">Relay log or evidence reference<textarea className={input} minLength={12} maxLength={1000}
+            value={reconcileEvidence} onChange={(event) => setReconcileEvidence(event.target.value)} /></label>
+          <button className={button} disabled={!managerToken || !reviewer.trim() || reconcileEvidence.trim().length < 12}
+            onClick={() => submit("reconcile", { reviewer: reviewer.trim(), outcome: reconcileOutcome, evidence: reconcileEvidence.trim() })}>
+            Record reconciliation
+          </button>
+          <p>Never retry unless relay evidence confirms the prior transmission was not accepted.</p>
+        </fieldset>}
+    </div>}
     {busy && <p role="status">Checking supplier communication…</p>}
     {(failure || loadError) && <p role="alert" className="text-bad">{failure || loadError}</p>}
   </section>;

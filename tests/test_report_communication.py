@@ -11,6 +11,7 @@ from threading import Barrier
 import pytest
 
 from agent_on_duty.audit import communication, reports, store
+from agent_on_duty.audit import smtp_dispatch
 from agent_on_duty.audit import actions
 from agent_on_duty.schemas import Decision
 from test_post_decision_actions import db, rows, save
@@ -82,9 +83,17 @@ def test_email_attachment_and_dispatch_are_separate_api_operations(http):
     message = BytesParser(policy=policy.default).parsebytes(download.content)
     assert str(message["To"]) == RECIPIENT and message["X-Unsent"] == "1"
     assert message["From"] is None and message["Bcc"] is None
+    assert str(message["Subject"]).startswith(f"Discrepancy report {report['report_id']} v1")
+    email_body = message.get_body().get_content()
+    assert "Dear Supplier," in email_body
+    assert "Payment hold: payment remains blocked" in email_body
+    assert "Expected:" in email_body and "Actual:" in email_body and "Discrepancy impact:" in email_body
+    assert "currency not verified in the saved report" in email_body
+    assert "Procurement Department" in email_body and "Agent on Duty" in email_body
     assert "Rejecting manager" not in message.get_body().get_content()
     attachment, = message.iter_attachments()
     assert attachment.get_content_type() == "application/pdf"
+    assert attachment.get_filename() == f"Discrepancy_Report_{report['report_id']}_v1.pdf"
     assert attachment.get_payload(decode=True) == client.get(base + "/preview", params=target(report)).content
     saved, = recorded(db, communication.EXPORTED)
     assert saved["report_sha256"] == report["sha256"]
@@ -120,6 +129,34 @@ def test_email_attachment_and_dispatch_are_separate_api_operations(http):
         before["verifications"][0] | {"workflow_status": "AWAITING_CORRECTED_INVOICE"}
     ]
     assert all(rows(db, name) == before[name] for name in ("decisions", "actions", "payment_ledger"))
+
+
+def test_email_template_uses_only_manager_approved_metadata(db):
+    vid, first = approved(db)
+    request(db, vid, first)
+    refs = [{"document": "synthetic.pdf", "page": 1}]
+    proposal = prepare(db, vid, first, {
+        "supplier_name": {"value": "Verified Supplier Ltd", "evidence": refs},
+        "invoice_number": {"value": "INV-SYN-42", "evidence": refs},
+        "currency": {"value": "EUR", "evidence": refs},
+        "corrective_actions": {"value": "Please send the corrected invoice.", "evidence": []},
+    })
+    current = publish(db, vid, first, proposal["proposal"]["id"])
+    current = approve_draft(db, vid, current)
+    confirm(db, vid, current)
+    with closing(store.connect(db)) as con:
+        con.execute("BEGIN")
+        row = reports._current_version(con, vid)
+        pdf = reports._read_matching_pdf(db, row)
+        content = communication._email_bytes(con, row, RECIPIENT, pdf,
+                                             communication._attachment_name(row), unsent=False)
+    message = BytesParser(policy=policy.default).parsebytes(content)
+    body = message.get_body().get_content()
+    assert str(message["Subject"]) == f"Invoice INV-SYN-42 — discrepancy report {current['report_id']} v2"
+    assert "Dear Verified Supplier Ltd," in body
+    assert "Discrepancy impact: 98.11 EUR" in body
+    assert "Please send the corrected invoice." in body
+    assert "currency not verified" not in body
 
 
 @pytest.mark.parametrize("recipient", [
@@ -175,6 +212,106 @@ def test_pending_revision_blocks_export_and_dispatch_and_new_version_needs_its_o
     assert export(db, vid, current)["export"]["export_sha256"] != digest
     assert len(recorded(db, communication.EXPORTED)) == 2
     assert not recorded(db, communication.DISPATCHED)
+
+
+def test_smtp_send_reserves_and_records_success(db, monkeypatch):
+    vid, report = approved(db)
+    confirm(db, vid, report)
+    monkeypatch.setenv("AOD_SMTP_ENABLED", "true")
+    monkeypatch.setenv("AOD_SMTP_HOST", "loopback.test")
+    monkeypatch.setenv("AOD_SMTP_FROM", "apmg@example.test")
+    captured = {}
+    def fake(host, port, sender, recipient, content):
+        captured.update(host=host, recipient=recipient, content=content)
+    result = smtp_dispatch.send(db, vid, exact(report), reviewer="Authorized manager", role="manager",
+                                recipient=RECIPIENT, transport=fake)
+    assert result["status"] == "ACCEPTED"
+    assert captured["recipient"] == RECIPIENT
+    sent_message = BytesParser(policy=policy.default).parsebytes(captured["content"])
+    assert str(sent_message["From"]) == "apmg@example.test"
+    assert str(sent_message["Message-ID"]) == result["message_id"]
+    sent_attachment, = sent_message.iter_attachments()
+    assert sent_attachment.get_filename() == f"Discrepancy_Report_{report['report_id']}_v1.pdf"
+    assert hashlib.sha256(sent_attachment.get_payload(decode=True)).hexdigest() == report["sha256"]
+    assert "Payment hold" in sent_message.get_body().get_content()
+    with store.connect(db) as con:
+        row = con.execute("SELECT status,report_sha256,recipient,message_id FROM smtp_transmissions").fetchone()
+        assert row["status"] == "ACCEPTED" and row["report_sha256"] == report["sha256"]
+        assert row["recipient"] == RECIPIENT and result["message_id"] == row["message_id"]
+    with pytest.raises(smtp_dispatch.DispatchError, match="transmission already exists"):
+        smtp_dispatch.send(db, vid, exact(report), reviewer="Authorized manager", role="manager",
+                           recipient=RECIPIENT, transport=fake)
+
+
+def test_smtp_definitive_failure_allows_fresh_checked_retry(db, monkeypatch):
+    vid, report = approved(db)
+    confirm(db, vid, report)
+    for key, value in {"AOD_SMTP_ENABLED": "true", "AOD_SMTP_HOST": "relay.test",
+                       "AOD_SMTP_FROM": "agent@example.test"}.items():
+        monkeypatch.setenv(key, value)
+    def rejected(*_args):
+        raise smtp_dispatch.smtplib.SMTPRecipientsRefused({RECIPIENT: (550, b"rejected")})
+    failed = smtp_dispatch.send(db, vid, exact(report), reviewer="Authorized manager", role="manager",
+                                recipient=RECIPIENT, transport=rejected)
+    assert failed["status"] == "FAILED"
+    retried = smtp_dispatch.send(db, vid, exact(report), reviewer="Authorized manager", role="manager",
+                                 recipient=RECIPIENT, transport=lambda *_: None)
+    assert retried["status"] == "ACCEPTED" and retried["message_id"] != failed["message_id"]
+
+
+def test_smtp_uncertain_requires_evidence_reconciliation_before_retry(db, monkeypatch):
+    vid, report = approved(db)
+    confirm(db, vid, report)
+    for key, value in {"AOD_SMTP_ENABLED": "true", "AOD_SMTP_HOST": "relay.test",
+                       "AOD_SMTP_FROM": "agent@example.test"}.items():
+        monkeypatch.setenv(key, value)
+    uncertain = smtp_dispatch.send(db, vid, exact(report), reviewer="Authorized manager", role="manager",
+                                   recipient=RECIPIENT, transport=lambda *_: (_ for _ in ()).throw(TimeoutError()))
+    assert uncertain["status"] == "UNCERTAIN"
+    with pytest.raises(smtp_dispatch.DispatchError, match="reconcile"):
+        smtp_dispatch.send(db, vid, exact(report), reviewer="Authorized manager", role="manager",
+                           recipient=RECIPIENT, transport=lambda *_: None)
+    outcome = smtp_dispatch.reconcile(db, vid, reviewer="Authorized manager", role="manager",
+        outcome="NOT_ACCEPTED", evidence="Gmail relay log ref synthetic-123 confirms no queued message")
+    assert outcome["status"] == "FAILED"
+    retried = smtp_dispatch.send(db, vid, exact(report), reviewer="Authorized manager", role="manager",
+                                 recipient=RECIPIENT, transport=lambda *_: None)
+    assert retried["status"] == "ACCEPTED"
+
+
+def test_smtp_api_requires_header_token_and_workstation_only(http, monkeypatch):
+    client, db = http
+    vid, report = approved(db)
+    confirm(db, vid, report)
+    path = f"/api/verifications/{vid}/report/communication/send"
+    body = target(report) | MANAGER | {"recipient": RECIPIENT}
+    monkeypatch.setenv("AOD_MANAGER_TOKEN", "synthetic-manager-secret")
+    assert client.post(path, json=body).status_code == 403
+    assert client.post(path, json=body, headers={"Authorization": "Bearer wrong"}).status_code == 403
+    assert client.post(path + "?source=benchmark", json=body,
+                       headers={"Authorization": "Bearer synthetic-manager-secret"}).status_code == 403
+    # Correct authorization reaches the default-disabled transport without attempting SMTP.
+    monkeypatch.delenv("AOD_SMTP_ENABLED", raising=False)
+    response = client.post(path, json=body,
+                           headers={"Authorization": "Bearer synthetic-manager-secret"})
+    assert response.status_code == 409 and "disabled" in response.json()["detail"]
+
+
+def test_smtp_uncertain_acceptance_reconciliation_closes_workflow(db, monkeypatch):
+    vid, report = approved(db)
+    confirm(db, vid, report)
+    for key, value in {"AOD_SMTP_ENABLED": "true", "AOD_SMTP_HOST": "relay.test",
+                       "AOD_SMTP_FROM": "agent@example.test"}.items():
+        monkeypatch.setenv(key, value)
+    smtp_dispatch.send(db, vid, exact(report), reviewer="Authorized manager", role="manager",
+        recipient=RECIPIENT, transport=lambda *_: (_ for _ in ()).throw(TimeoutError()))
+    result = smtp_dispatch.reconcile(db, vid, reviewer="Authorized manager", role="manager",
+        outcome="ACCEPTED", evidence="Gmail relay log ref synthetic-accepted-987 confirms queue id")
+    assert result["status"] == "ACCEPTED"
+    assert rows(db, "verifications")[0]["workflow_status"] == "AWAITING_CORRECTED_INVOICE"
+    with pytest.raises(smtp_dispatch.DispatchError, match="Only reserved or uncertain"):
+        smtp_dispatch.reconcile(db, vid, reviewer="Authorized manager", role="manager",
+            outcome="NOT_ACCEPTED", evidence="Contradictory synthetic relay evidence reference")
 
 
 def test_report_approval_without_recorded_payment_block_is_ineligible(db):

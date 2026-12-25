@@ -8,6 +8,7 @@ Final decisions are still written only by audit.store.approve().
 
 import csv
 import json
+import os
 import queue
 import re
 import shutil
@@ -21,7 +22,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
@@ -30,7 +31,7 @@ import tempfile
 from agent_on_duty import contracts, pipeline
 from agent_on_duty.extraction.check import check_package
 from agent_on_duty.extraction.extract import extract_package
-from agent_on_duty.audit import actions, communication, reports, revisions, store, workflow as workflow_state
+from agent_on_duty.audit import actions, communication, reports, revisions, store, workflow as workflow_state, smtp_dispatch
 from agent_on_duty.audit.store import RecommendationWriter, list_verifications
 from agent_on_duty.schemas import Decision
 
@@ -252,6 +253,17 @@ class ExportedDraftIn(ReportRecipientIn):
 class ConfirmDispatchIn(ExportedDraftIn):
     confirmed: StrictBool
     dispatch_reference: str | None = Field(default=None, max_length=240)
+
+
+class SmtpSendIn(ReportRecipientIn):
+    pass
+
+
+class SmtpReconcileIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    reviewer: str = Field(min_length=1)
+    outcome: Literal["ACCEPTED", "NOT_ACCEPTED"]
+    evidence: str = Field(min_length=12, max_length=1000)
 
 
 def _workflow_db(vid: str | None, source: str, actor: WorkflowActor | None = None) -> Path:
@@ -542,6 +554,38 @@ def confirm_report_dispatch(vid: str, body: ConfirmDispatchIn, source: str = "ap
             recipient=body.recipient, export_sha256=body.export_sha256,
             confirmed=body.confirmed, dispatch_reference=body.dispatch_reference,
         )
+
+
+@app.post("/api/verifications/{vid}/report/communication/send")
+def send_report_email(vid: str, body: SmtpSendIn, source: str = "app",
+                      authorization: str | None = Header(default=None)):
+    import hmac
+    expected = os.getenv("AOD_MANAGER_TOKEN", "")
+    if not expected or not authorization or not hmac.compare_digest(authorization, "Bearer " + expected):
+        raise HTTPException(403, "Protected manager authorization is required.")
+    db = _workflow_db(vid, source)
+    with _workflow_errors():
+        try:
+            return smtp_dispatch.send(db, vid, body.report_target(), reviewer=body.reviewer,
+                                      role="manager", recipient=body.recipient)
+        except smtp_dispatch.DispatchError as exc:
+            raise HTTPException(409, str(exc)) from None
+
+
+@app.post("/api/verifications/{vid}/report/communication/reconcile")
+def reconcile_report_email(vid: str, body: SmtpReconcileIn, source: str = "app",
+                           authorization: str | None = Header(default=None)):
+    import hmac
+    expected = os.getenv("AOD_MANAGER_TOKEN", "")
+    if not expected or not authorization or not hmac.compare_digest(authorization, "Bearer " + expected):
+        raise HTTPException(403, "Protected manager authorization is required.")
+    db = _workflow_db(vid, source)
+    with _workflow_errors():
+        try:
+            return smtp_dispatch.reconcile(db, vid, reviewer=body.reviewer, role="manager",
+                                           outcome=body.outcome, evidence=body.evidence)
+        except smtp_dispatch.DispatchError as exc:
+            raise HTTPException(409, str(exc)) from None
 
 
 # ------------------------------------------------------------------ packages
