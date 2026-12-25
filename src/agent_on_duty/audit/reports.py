@@ -364,6 +364,22 @@ def current_report(db_path: Path, verification_id: str) -> dict:
         return _review_record(con, row)
 
 
+def current_report_text(db_path: Path, verification_id: str) -> dict | None:
+    """Text of the current saved report PDF (hash-checked), for answering questions; None while no report exists."""
+    if not store.is_workstation_db(db_path):
+        return None
+    with closing(store.connect(db_path)) as con:
+        try:
+            row = _current_version(con, verification_id)
+        except (KeyError, ReportError):
+            return None
+        record = _review_record(con, row)
+        content = _read_matching_pdf(db_path, row)
+    with pymupdf.open(stream=content, filetype="pdf") as doc:
+        text = "\n".join(page.get_text() for page in doc).strip()
+    return record | {"text": text}
+
+
 def _require_workflow(con, verification_id, *allowed):
     try:
         return workflow.require(con, verification_id, *allowed)

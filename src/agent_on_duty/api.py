@@ -27,7 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
 import tempfile
 
-from agent_on_duty import contracts, pipeline
+from agent_on_duty import chat, contracts, pipeline
 from agent_on_duty.extraction.check import check_package
 from agent_on_duty.extraction.extract import extract_package
 from agent_on_duty.audit import actions, communication, reports, revisions, store, workflow as workflow_state
@@ -705,6 +705,99 @@ def job(jid: str):
         raise HTTPException(404)
     with LOCK:
         return dict(JOBS[jid], steps=list(JOBS[jid]["steps"]))
+
+
+# ------------------------------------------------------------------ chat mode
+
+class ChatTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=4000)
+
+
+class ChatIn(BaseModel):
+    message: str = Field(min_length=1, max_length=2000)
+    verification_id: str | None = None
+    history: list[ChatTurn] = Field(default_factory=list, max_length=20)
+
+
+def _chat_target(intent: chat.Intent, current: str | None, rows: list[dict]) -> dict | None:
+    """The verification a message is about: named id, else the latest run of a named package, else the current one."""
+    if intent.verification_id:
+        return next((r for r in rows if r["id"] == intent.verification_id), None)
+    if intent.package:
+        return next((r for r in rows if r["package_id"] == intent.package), None)  # rows are newest first
+    return next((r for r in rows if r["id"] == current), None)
+
+
+def _chat_summary(row: dict) -> str:
+    result = ("no discrepancy" if row["recommendation"] == "NO_DISCREPANCY" else
+              "no valid result" if not row["recommendation"] else
+              ", ".join(f.removeprefix("FLAGGED_").replace("_", " ").lower() for f in row["flags"]))
+    state = f"decided: {row['decision']}" if row["decision"] else "waiting for a manager decision"
+    return f"{row['package_id']} (Path {row['path']}, verification {row['id']}): {result}, {state}."
+
+
+@app.post("/api/chat")
+def chat_message(body: ChatIn):
+    """Route one chat message onto the existing workflow. Decisions stay in the manager controls (DecisionForm)."""
+    intent = chat.parse(body.message)
+    if intent.kind == "help":
+        return {"intent": "help", "reply": chat.HELP, "actions": [], "verification_id": body.verification_id}
+    if intent.kind == "verify":
+        try:
+            job = _enqueue(intent.package, intent.path, intent.assisted)
+        except HTTPException as exc:
+            return {"intent": "verify", "reply": f"I could not start that: {exc.detail}.", "actions": [],
+                    "verification_id": body.verification_id}
+        mode = "assisted mode" if intent.assisted else "research mode"
+        return {"intent": "verify", "verification_id": None, "actions": [{"type": "job", "job_id": job["id"]}],
+                "reply": f"Starting {intent.package} with Path {intent.path} "
+                         f"({'OKF' if intent.path == 'B' else 'vector RAG'}, {mode}). "
+                         "This takes a minute or two on this laptop; I will show each agent step."}
+    rows = _rows("app")
+    if intent.kind == "pending":
+        pending = [r for r in rows if r["review_state"] == "PENDING_REVIEW"]
+        items = [{k: r[k] for k in ("id", "package_id", "path", "recommendation", "flags", "impact_eur")} for r in pending]
+        reply = (f"{len(pending)} verification(s) wait for a manager decision. Pick one to talk about it."
+                 if pending else "Nothing is waiting for a decision.")
+        return {"intent": "pending", "reply": reply, "actions": [{"type": "list", "items": items[:12]}],
+                "verification_id": body.verification_id}
+    row = _chat_target(intent, body.verification_id, rows)
+    if row is None:
+        named = intent.verification_id or intent.package
+        reply = (f"I found no verification for {named} on this workstation. Say \"verify {named}\" to run one."
+                 if intent.package else f"I found no verification {named}." if named else
+                 "Which verification do you mean? Start one (\"verify PKG-003\") or ask \"what is pending?\".")
+        return {"intent": intent.kind, "reply": reply, "actions": [], "verification_id": body.verification_id}
+    if intent.kind == "show":
+        return {"intent": "show", "reply": _chat_summary(row) + " Ask me anything about it.",
+                "actions": [{"type": "verification", "verification_id": row["id"]}], "verification_id": row["id"]}
+    if intent.kind in ("decide", "email"):
+        reply = ("Here are the manager controls. Every decision needs a manager and, for flagged results, a written reason."
+                 if intent.kind == "decide" else
+                 "Supplier communication follows a rejection: approve the report, confirm the recipient and export the "
+                 "email draft below. You send it from your own mail program; the agent never sends email.")
+        action = {"type": "decision", "verification_id": row["id"]}
+        if intent.decision:
+            action["decision"] = intent.decision
+        return {"intent": intent.kind, "reply": _chat_summary(row) + " " + reply, "actions": [action],
+                "verification_id": row["id"]}
+    db = APP_DIR / "aod.sqlite"
+    detail = verification(row["id"])
+    with closing(store.connect(db)) as con:
+        status = workflow_state.status(con, row["id"])
+    try:
+        report = reports.current_report_text(db, row["id"])
+    except reports.ReportError:
+        report = None
+    context = chat.case_file(row, detail["audit"], status, report)
+    try:
+        result = chat.answer(body.message, context, [t.model_dump() for t in body.history])
+    except Exception as exc:  # Ollama down or model missing: say so in the chat instead of failing the request
+        return {"intent": "question", "verification_id": row["id"], "actions": [],
+                "reply": f"The local model is not reachable ({type(exc).__name__}). Start Ollama and ask again."}
+    return {"intent": "question", "reply": result.text, "verification_id": row["id"], "actions": [],
+            "grounding": {"report": report is not None, "seconds": result.seconds, "prompt_tokens": result.prompt_tokens}}
 
 
 # ------------------------------------------------------------------ benchmark results

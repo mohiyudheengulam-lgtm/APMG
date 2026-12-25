@@ -55,7 +55,8 @@ type Workflow = {
   decision_eligible: boolean; approval_eligible: boolean; incomplete_run: boolean;
   rejection_creates_report: boolean; needs_confirmation: boolean; actions: Outcome[];
 };
-type Props = { id: string; source: string; onDone: () => void; onFeedback?: (message: string) => void };
+type Props = { id: string; source: string; onDone: () => void; onFeedback?: (message: string) => void;
+  initialDecision?: Decision };
 const emptyPayment = { supplier: "", invoice_number: "", amount: "", currency: "", evidence: "" };
 const paymentFields = {
   supplier: "Confirmed supplier", invoice_number: "Confirmed invoice number",
@@ -64,13 +65,14 @@ const paymentFields = {
 const inputClass = "block w-full rounded-xl border border-line bg-white px-3 py-2 text-sm";
 const buttonClass = "btn-primary px-4 py-2 text-sm font-semibold disabled:opacity-50";
 
-export function DecisionForm({ id, source, onDone, onFeedback }: Props) {
+export function DecisionForm({ id, source, onDone, onFeedback, initialDecision }: Props) {
   const role = useWorkflowRole();
   if (source !== "app") return <p className="text-sm text-ink-2">Benchmark evidence and decisions are available for inspection.</p>;
-  return <WorkflowPanel key={id + ":" + role} id={id} role={role} onDone={onDone} onFeedback={onFeedback} />;
+  return <WorkflowPanel key={id + ":" + role} id={id} role={role} onDone={onDone} onFeedback={onFeedback}
+    initialDecision={initialDecision} />;
 }
 
-function WorkflowPanel({ id, role, onDone, onFeedback }: Omit<Props, "source"> & { role: string }) {
+function WorkflowPanel({ id, role, onDone, onFeedback, initialDecision }: Omit<Props, "source"> & { role: string }) {
   const base = `/api/verifications/${encodeURIComponent(id)}`;
   const readUrl = `/api/workflows/${encodeURIComponent(id)}`;
   const history = useApi<Event[]>(readUrl + "/history");
@@ -81,7 +83,7 @@ function WorkflowPanel({ id, role, onDone, onFeedback }: Omit<Props, "source"> &
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [reviewer, setReviewer] = useState("");
-  const [selectedDecision, setDecision] = useState<Decision | null>(null);
+  const [selectedDecision, setDecision] = useState<Decision | null>(initialDecision ?? null);
   const [reason, setReason] = useState("");
   const [payment, setPayment] = useState(emptyPayment);
   const [confirmed, setConfirmed] = useState(false);

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { createContext, useContext, useEffect, useState } from "react";
-import { BarChart3, CheckSquare, ChevronsLeft, ChevronsRight, Cpu, FileSignature, FlaskConical, PlayCircle, ScanSearch, WifiOff } from "lucide-react";
+import { BarChart3, CheckSquare, ChevronsLeft, ChevronsRight, Cpu, FileSignature, FlaskConical, MessageSquare, PlayCircle, ScanSearch, WifiOff } from "lucide-react";
 import { Source, useApi } from "@/lib/api";
 import { useSource } from "./source";
 
@@ -15,6 +15,7 @@ export function useWorkflowRole() {
 
 const NAV = [
   { href: "/", label: "Overview", icon: BarChart3 },
+  { href: "/chat", label: "Chat", icon: MessageSquare },
   { href: "/verify", label: "Verify", icon: PlayCircle },
   { href: "/verifications", label: "Workflows & evidence", icon: ScanSearch },
   { href: "/approvals", label: "Approvals", icon: CheckSquare },
